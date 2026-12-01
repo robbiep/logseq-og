@@ -81,6 +81,17 @@
          :compiler-options {:static-fns false}
          :main frontend.test.frontend-node-test-runner/main}
 
+  ;; BENCH-02: headless Node benchmark runner. See src/bench/frontend/bench/runner.cljs
+  :bench {:target :node-script
+          :output-to "static/bench.js"
+          :main frontend.bench.runner/main
+          ;; goog.DEBUG false matches release builds (e.g. disables util/profile console timers)
+          :closure-defines {frontend.util/NODETEST true
+                            goog.DEBUG false}
+          :devtools {:enabled false}
+          :compiler-options {:warnings {:fn-deprecated false
+                                        :redef false}}}
+
   :gen-malli-kondo-config {:target :node-script
                            :closure-defines {frontend.util/NODETEST true}
                            :devtools {:enabled false}
