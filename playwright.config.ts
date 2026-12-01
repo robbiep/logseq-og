@@ -5,6 +5,10 @@ const config: PlaywrightTestConfig = {
   // The order of the tests is determined by the file names alphabetically.
   testDir: './e2e-tests',
 
+  // Heavy Electron perf benchmarks run only via `yarn bench:e2e`
+  // (playwright.perf.config.ts).
+  testIgnore: '**/perf/**',
+
   // The number of retries before marking a test as failed.
   maxFailures: 1,
 
