@@ -100,3 +100,4 @@ Run these from inside your active `.worktrees/<slug>` directory:
 - **Commits:** Use **Conventional Commits** (`perf: ...`, `fix: ...`, `feat: ...`, `test: ...`, `chore: ...`). Keep commits small, focused, and passing all required checks.
 - **Push / PR / Cleanup:** Commit your verified changes locally on the worktree branch and **stop**. Do **not** `git push`, open a PR, merge to `master`, or `git worktree remove` unless the user explicitly asks you to.
 - **Handoff summary:** Report the worktree path, branch name, commit SHA(s), exact commands run with pass/fail results, and any remaining follow-ups or risks.
+- **Communication:** Always create session names and branch/worktree names prefixed with the story's task ID
