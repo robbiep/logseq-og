@@ -50,6 +50,7 @@
         "clean": "gulp clean",
         "test": "run-s cljs:test cljs:run-test test:electron-js",
         "bench:compare": "node scripts/compare-bench.mjs",
+        "bench:e2e": "npx playwright test -c playwright.perf.config.ts",
         "test:electron-js": "node --test \"test/electron-js/**/*.test.mjs\"",
         "report": "run-s cljs:report",
         "style:lint": "stylelint \"src/**/*.css\"",
