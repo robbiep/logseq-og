@@ -35,16 +35,19 @@ cd .worktrees/<slug>
 ```
 
 ### Bootstrapping JS Dependencies (`node_modules`)
-Symlink `node_modules` from the main checkout by default (fast, avoids duplicating multi-GB Electron/native builds):
+Symlink `node_modules` (and gitignored build artifacts if running Electron) from the main checkout by default (fast, avoids duplicating multi-GB Electron/native builds):
 ```bash
 # Run from inside .worktrees/<slug>
 ln -s ../../node_modules ./node_modules
 [ -d ../../static/node_modules ] && mkdir -p static && ln -s ../../../static/node_modules ./static/node_modules
 [ -d ../../tldraw/node_modules ] && ln -s ../../../tldraw/node_modules ./tldraw/node_modules
 [ -d ../../packages/amplify/node_modules ] && ln -s ../../../../packages/amplify/node_modules ./packages/amplify/node_modules
+[ -d ../../packages/amplify/dist ] && ln -s ../../../../packages/amplify/dist ./packages/amplify/dist
+[ -f ../../src/main/frontend/tldraw-logseq.js ] && ln -s ../../../../../src/main/frontend/tldraw-logseq.js ./src/main/frontend/tldraw-logseq.js
 ```
 - **Only run a local `yarn install` inside the worktree if your task modifies `package.json`, `yarn.lock`, or native addons** (remove the symlink first so you do not mutate the main checkout's `node_modules`).
 - Clojure/CLJS dependencies resolve from the shared `~/.m2` and `~/.gitlibs` caches automatically — no symlinking needed.
+- Note: `static/node_modules/electron/dist` must exist (or symlink to `../../../node_modules/electron/dist`) for `electron-deeplink` to launch Electron in dev mode.
 
 ### Parallel Worktree Gotchas
 - **Scope all commands to your worktree directory** (`cd .worktrees/<slug>`). Do not run `clj-kondo`, `gulp`, or grep from the main repo root over `.worktrees/`.
@@ -73,9 +76,12 @@ ln -s ../../node_modules ./node_modules
 
 ---
 
-## 4. Build, Test & Lint Commands
+## 4. Build, Test, Lint & Benchmark Commands
 
-Run these from inside your active `.worktrees/<slug>` directory:
+Run these from inside your active `.worktrees/<slug>` directory. **Set `JAVA_HOME` first** if Clojure fails to locate Java in a non-login shell:
+```bash
+export JAVA_HOME=/opt/homebrew/opt/openjdk
+```
 
 | Check | Command | When Required |
 |---|---|---|
@@ -84,7 +90,15 @@ Run these from inside your active `.worktrees/<slug>` directory:
 | **`deps/graph-parser` tests** | `(cd deps/graph-parser && clojure -M:test)` | Whenever `deps/graph-parser/` or `deps/db/` changes |
 | **`deps/common` tests** | `(cd deps/common && clojure -M:test)` | Whenever `deps/common/` changes |
 | **CSS lint** | `yarn style:lint` | Whenever `.css` files change |
+| **Headless Node benchmarks** | `yarn bench:build && yarn bench:run --profile 5k --out tmp/head-5k.json` | Whenever a `perf/*` story changes queries, reactivity, indexing, or DB code |
+| **Benchmark regression diff** | `yarn bench:compare docs/perf/baselines/00-initial-node-5k.json tmp/head-5k.json --fail-on-regression 15` | Alongside headless Node benchmarks |
+| **Electron E2E perf suite** | `BENCH_PROFILE=5k BENCH_TIMEOUT_MS=600000 BENCH_OUT_JSON=tmp/e2e-head-5k.json yarn bench:e2e` | For Phase 1–2 storage, Electron/IPC, or UI virtualization stories (or when requested) |
 | **Playwright E2E** | `yarn e2e-test` | Only for UI/routing/Electron changes or when requested |
+
+### Benchmark Fixture & Baseline Storage Policy
+- **Shared fixtures (read-only):** Synthetic vaults live outside git in `~/.cache/logseq-og-bench/` (generated once via `node scripts/gen-bench-graph.mjs --profile <1k|5k|10k|50k|100k|adversarial>`). Never commit generated vaults or mutate them.
+- **Per-story runs:** Write per-story results to `tmp/head-5k.json` (gitignored), compare against the latest baseline in `docs/perf/baselines/` (e.g., `00-initial-node-5k.json`), and **paste the `yarn bench:compare` Markdown table into your handoff summary / PR description**. Do **not** commit `tmp/*.json` or update `docs/perf/baselines/` on individual story branches (avoids merge conflicts across parallel worktrees).
+- **Milestone baselines:** Only commit new `docs/perf/baselines/<NN>-<milestone>-<runner>-<profile>.json` snapshots on `logseq-og-fast` when explicitly asked after a wave/milestone merges.
 
 ### ClojureScript / DataScript Pitfalls to Watch
 - DataScript's `d/q` evaluates `:where` clauses **strictly left-to-right** (no cost-based planner). Always place selective unique/indexed lookups (`:block/name`, `:block/uuid`, `:file/path`, `:avet` ref joins) *before* broad scans.
@@ -99,5 +113,5 @@ Run these from inside your active `.worktrees/<slug>` directory:
 - **Branching:** Always work on your worktree branch (`perf/*`, `fix/*`, `feat/*`, `chore/*`). **Never commit or push directly to `master` or `logseq-og-fast`.**
 - **Commits:** Use **Conventional Commits** (`perf: ...`, `fix: ...`, `feat: ...`, `test: ...`, `chore: ...`). Keep commits small, focused, and passing all required checks.
 - **Push / PR / Cleanup:** Commit your verified changes locally on the worktree branch and **stop**. Do **not** `git push`, open a PR, merge to `master` or `logseq-og-fast`, or `git worktree remove` unless the user explicitly asks you to. Open PRs against `logseq-og-fast`
-- **Handoff summary:** Report the worktree path, branch name, commit SHA(s), exact commands run with pass/fail results, and any remaining follow-ups or risks.
+- **Handoff summary:** Report the worktree path, branch name, commit SHA(s), exact commands run with pass/fail results, the `yarn bench:compare` Markdown delta table (for `perf/*` stories), and any remaining follow-ups or risks.
 - **Communication:** Always create session names and branch/worktree names prefixed with the story's task ID
