@@ -98,6 +98,6 @@ Run these from inside your active `.worktrees/<slug>` directory:
 
 - **Branching:** Always work on your worktree branch (`perf/*`, `fix/*`, `feat/*`, `chore/*`). **Never commit or push directly to `master` or `logseq-og-fast`.**
 - **Commits:** Use **Conventional Commits** (`perf: ...`, `fix: ...`, `feat: ...`, `test: ...`, `chore: ...`). Keep commits small, focused, and passing all required checks.
-- **Push / PR / Cleanup:** Commit your verified changes locally on the worktree branch and **stop**. Do **not** `git push`, open a PR, merge to `master`, or `git worktree remove` unless the user explicitly asks you to.
+- **Push / PR / Cleanup:** Commit your verified changes locally on the worktree branch and **stop**. Do **not** `git push`, open a PR, merge to `master` or `logseq-og-fast`, or `git worktree remove` unless the user explicitly asks you to. Open PRs against `logseq-og-fast`
 - **Handoff summary:** Report the worktree path, branch name, commit SHA(s), exact commands run with pass/fail results, and any remaining follow-ups or risks.
 - **Communication:** Always create session names and branch/worktree names prefixed with the story's task ID
