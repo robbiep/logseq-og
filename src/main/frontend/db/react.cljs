@@ -71,12 +71,16 @@
        :new [(:db/id (first new-result))
              (:db/id (last new-result))]})))
 
+(defn- set-blocks-range!
+  [result-atom new-result tx-report]
+  (when tx-report
+    (when-let [range (get-blocks-range result-atom new-result)]
+      (state/set-state! [:ui/pagination-blocks-range (get-in tx-report [:db-after :max-tx])] range))))
+
 (defn set-new-result!
   [k new-result tx-report]
   (when-let [result-atom (get-in @query-state [k :result])]
-    (when tx-report
-      (when-let [range (get-blocks-range result-atom new-result)]
-        (state/set-state! [:ui/pagination-blocks-range (get-in tx-report [:db-after :max-tx])] range)))
+    (set-blocks-range! result-atom new-result tx-report)
     (reset! result-atom new-result)))
 
 (defn swap-new-result!
@@ -320,8 +324,12 @@
                         :else
                         (d/q query db))
                       transform-fn)]
-     (when-not (= new-result result)
-       (set-new-result! k new-result tx)))))
+      ;; `result` is the result atom, compare against its value. Skip `reset!`
+      ;; when unchanged so subscribed components aren't re-rendered needlessly.
+      (if (and result (= new-result @result))
+        ;; Still record the pagination range for this tx, undo/redo reads it
+        (set-blocks-range! result new-result tx)
+        (set-new-result! k new-result tx)))))
 
 (defn path-refs-need-recalculated?
   [tx-meta]
