@@ -14,6 +14,7 @@
             [frontend.state :as state]
             [frontend.ui :as ui]
             [frontend.util :as util]
+            [promesa.core :as p]
             [rum.core :as rum]
             [frontend.modules.outliner.tree :as tree]))
 
@@ -253,29 +254,68 @@
       (references* page-name))
     {:debug-id (str page-name " references")})))
 
+(defn- fetch-unlinked-candidates!
+  "Electron only: (re)fetch FTS5 candidate block ids for the unlinked references
+  of the component's page whenever the repo, page or DB `:max-tx` changed since
+  the last fetch. The result lands in the component's `::candidates` atom."
+  [state]
+  (when (util/electron?)
+    (let [page-name (first (:rum/args state))
+          *candidates (::candidates state)
+          repo (state/get-current-repo)
+          max-tx (:max-tx (db/get-db repo))
+          page-key [repo page-name]
+          fetch-key [repo page-name max-tx]]
+      (when (not= fetch-key (:fetch-key @*candidates))
+        (swap! *candidates
+               (fn [{:keys [result] :as m}]
+                 {:fetch-key fetch-key
+                  :page-key page-key
+                  ;; Keep the previous result while refreshing the same page,
+                  ;; drop it when the page changed
+                  :result (when (= page-key (:page-key m)) result)}))
+        (let [{:keys [page-id terms]} (db/get-page-unlinked-terms page-name)]
+          (p/let [result (search/<get-page-unlinked-candidates repo page-id terms)]
+            (when (= fetch-key (:fetch-key @*candidates))
+              (swap! *candidates assoc :result result)))))))
+  state)
+
 (rum/defcs unlinked-references-aux
   < rum/reactive db-mixins/query
-  {:wrap-render
-   (fn [render-fn]
-     (fn [state]
-       (reset! (second (:rum/args state))
-               (apply +
-                      (for [[_ rfs]
-                            (db/get-page-unlinked-references
-                             (first (:rum/args state)))]
-                        (count rfs))))
-       (render-fn state)))}
-  [state page-name _n-ref]
-  (let [ref-blocks (db/get-page-unlinked-references page-name)]
-    [:div.references-blocks
-     (let [ref-hiccup (block/->hiccup ref-blocks
-                                      {:id (str page-name "-unlinked-")
-                                       :ref? true
-                                       :group-by-page? true
-                                       :editor-box editor/box}
-                                      {})]
-       (content/content page-name
-                        {:hiccup ref-hiccup}))]))
+  (rum/local nil ::candidates)
+  {:did-mount fetch-unlinked-candidates!
+   :did-update fetch-unlinked-candidates!}
+  [state page-name n-ref]
+  (let [{:keys [result]} @(::candidates state)
+        ;; Computed once per render; the count shown in the header is derived
+        ;; from the same result instead of running the query a second time.
+        ref-blocks (cond
+                     (not (util/electron?))
+                     (db/get-page-unlinked-references page-name)
+
+                     ;; Waiting for the FTS5 candidates
+                     (nil? result)
+                     ::loading
+
+                     (:fallback? result)
+                     (db/get-page-unlinked-references page-name)
+
+                     :else
+                     (db/get-page-unlinked-references page-name (:eids result)))]
+    (if (= ::loading ref-blocks)
+      [:div.references-blocks]
+      (let [n (apply + (for [[_ rfs] ref-blocks] (count rfs)))]
+        (when (not= n @n-ref)
+          (reset! n-ref n))
+        [:div.references-blocks
+         (let [ref-hiccup (block/->hiccup ref-blocks
+                                          {:id (str page-name "-unlinked-")
+                                           :ref? true
+                                           :group-by-page? true
+                                           :editor-box editor/box}
+                                          {})]
+           (content/content page-name
+                            {:hiccup ref-hiccup}))]))))
 
 (rum/defcs unlinked-references < rum/reactive
   (rum/local nil ::n-ref)

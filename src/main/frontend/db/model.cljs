@@ -1443,32 +1443,88 @@ independent of format as format specific heading characters are stripped"
                    (util/regex-escape name)
                    "($|[^0-9a-zA-Z])")))
 
-(defn get-page-unlinked-references
+(defn- unlinked-content-match-fn
+  "Returns a predicate over raw `:block/content` that is true when any of
+  `terms` (page name + aliases) is mentioned without being linked."
+  [terms]
+  (let [patterns (mapv pattern terms)]
+    (fn [content]
+      (when (string? content)
+        (let [content (drawer/remove-logbook content)]
+          (some #(re-find % content) patterns))))))
+
+(defn filter-unlinked-block-ids
+  "Verifies which blocks are unlinked references of `page-id` given its `terms`
+  (page name + aliases). Both the Electron FTS5 candidate path and the full scan
+  go through here so they apply exactly the same regex, logbook stripping and
+  same-page exclusion.
+
+  `candidate-eids` nil means scan every `:block/content` datom in `db`;
+  otherwise only those entity ids are checked (ids without content are
+  ignored). Returns matching eids in ascending order, like the `:aevt` scan."
+  [db page-id terms candidate-eids]
+  (let [match? (unlinked-content-match-fn terms)
+        same-page? (fn [e]
+                     (and page-id
+                          (= page-id (:v (first (d/datoms db :eavt e :block/page))))))
+        content-datoms (if (nil? candidate-eids)
+                         (d/datoms db :aevt :block/content)
+                         (->> (sort (distinct candidate-eids))
+                              (keep #(first (d/datoms db :eavt % :block/content)))))]
+    (into []
+          (comp (filter #(match? (:v %)))
+                (map :e)
+                (remove same-page?))
+          content-datoms)))
+
+(defn get-long-content-block-ids
+  "Ids of blocks whose `:block/content` is longer than `max-len`. The Electron
+  search index skips such blocks (see `frontend.search.db/strict-block->index`),
+  so the FTS5 unlinked-references path adds them back as candidates. This is a
+  cheap length check per datom, not a regex scan."
+  [db max-len]
+  (into []
+        (comp (filter (fn [datom]
+                        (let [v (:v datom)]
+                          (and (string? v) (> (count v) max-len)))))
+              (map :e))
+        (d/datoms db :aevt :block/content)))
+
+(defn get-page-unlinked-terms
+  "Page id and the terms (sanitized page name + alias names) used to find the
+  unlinked references of `page`."
   [page]
   (when-let [repo (state/get-current-repo)]
     (when (conn/get-db repo)
       (let [page (util/safe-page-name-sanity-lc page)
-            page-id     (:db/id (db-utils/entity [:block/name page]))
-            alias-names (get-page-alias-names repo page)
-            patterns    (->> (conj alias-names page)
-                             (map pattern))
-            filter-fn   (fn [datom]
-                          (some (fn [p]
-                                  (re-find p (->> (:v datom)
-                                                  (drawer/remove-logbook))))
-                                patterns))]
-        (->> (react/q repo [:frontend.db.react/page-unlinked-refs page-id]
-                      {:query-fn (fn [db _tx-report _result]
-                                   (let [ids
-                                         (->> (d/datoms db :aevt :block/content)
-                                              (filter filter-fn)
-                                              (map :e))
-                                         result (d/pull-many db block-attrs ids)]
-                                     (remove (fn [block] (= page-id (:db/id (:block/page block)))) result)))}
-                      nil)
-             react
-             (sort-by-left-recursive)
-             db-utils/group-by-page)))))
+            page-id (:db/id (db-utils/entity [:block/name page]))
+            alias-names (get-page-alias-names repo page)]
+        {:page-id page-id
+         :terms (vec (conj alias-names page))}))))
+
+(defn get-page-unlinked-references
+  "Unlinked references of `page`, grouped by page.
+
+  With `candidate-eids` (e.g. from the Electron FTS5 index) only those blocks
+  are verified; without them every block in the graph is scanned."
+  ([page]
+   (get-page-unlinked-references page nil))
+  ([page candidate-eids]
+   (when-let [repo (state/get-current-repo)]
+     (when (conn/get-db repo)
+       (let [{:keys [page-id terms]} (get-page-unlinked-terms page)]
+         (->> (react/q repo [:frontend.db.react/page-unlinked-refs page-id]
+                       {;; Candidates arrive asynchronously and may change
+                        ;; between renders, so never serve a cached result
+                        ;; computed for another candidate set.
+                        :use-cache? (nil? candidate-eids)
+                        :query-fn (fn [db _tx-report _result]
+                                    (d/pull-many db block-attrs
+                                                 (filter-unlinked-block-ids db page-id terms candidate-eids)))}
+                       nil)
+              react
+              (sort-by-left-recursive)
+              db-utils/group-by-page))))))
 
 (defn get-block-referenced-blocks
   ([block-uuid]
