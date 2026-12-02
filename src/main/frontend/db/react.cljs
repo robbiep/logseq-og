@@ -461,7 +461,9 @@
                                            (some? watch-attrs) watch-attrs
                                            query-fn :all
                                            :else (extract-query-attrs query (if inputs-fn ::unknown inputs)))
-                            :result-eids (collect-result-eids result)})
+                            ;; Lazy: only walked at refresh time when the
+                            ;; tx doesn't touch a watched attribute
+                            :result-eids (delay (collect-result-eids result))})
                 result (transform-fn result)
                 result-atom (or result-atom (atom nil))]
             ;; Don't notify watches now
@@ -599,7 +601,7 @@
                        :else
                        (d/q query db))
           _ (when (custom-query-key? k)
-              (let [eids (collect-result-eids raw-result)]
+              (let [eids (delay (collect-result-eids raw-result))]
                 (swap! query-state (fn [m] (if (contains? m k)
                                              (assoc-in m [k :result-eids] eids)
                                              m)))))
@@ -626,8 +628,8 @@
   (or (nil? watch-attrs)
       (= :all watch-attrs)
       (boolean (some #(contains? tx-attrs %) watch-attrs))
-      (boolean (and (seq result-eids)
-                    (some #(contains? result-eids %) @tx-eids)))))
+      (boolean (when-let [result-eids (some-> result-eids deref)]
+                 (some #(contains? result-eids %) @tx-eids)))))
 
 (defn- queue-custom-query!
   "Queues `f` to run when the user is idle, deduping by query key so several
