@@ -531,3 +531,21 @@ foo:: bar"}])
     (is (= () (model/get-page-alias test-helper/test-db "plain")))
     (is (= () (model/get-page-alias test-helper/test-db "no such page")))
     (is (nil? (model/get-page-alias nil "aa")))))
+
+(deftest scheduled-or-deadline-block-ids
+  (let [conn (conn/get-db test-helper/test-db false)
+        blocks {:in-range-scheduled {:block/scheduled 20261205 :block/marker "TODO"}
+                :past-deadline {:block/deadline 20261201 :block/marker "TODO"}
+                :repeated-past {:block/scheduled 20261101 :block/repeated? true :block/marker "TODO"}
+                :done {:block/scheduled 20261203 :block/marker "DONE"}
+                :cancelled {:block/deadline 20261204 :block/marker "CANCELLED"}
+                :too-far {:block/scheduled 20261220 :block/marker "TODO"}
+                :deadline-no-marker {:block/deadline 20261209}
+                :repeated-too-far {:block/scheduled 20261215 :block/repeated? true}
+                :both-dates {:block/scheduled 20261202 :block/deadline 20261203}
+                :plain {:block/content "no dates"}}
+        _ (d/transact! conn (map (fn [[k m]] (assoc m :block/content (name k) :block/uuid (random-uuid))) blocks))
+        ids (#'model/scheduled-or-deadline-block-ids @conn 20261202 20261209)
+        found (set (map #(:block/content (d/entity @conn %)) ids))]
+    (is (= #{"in-range-scheduled" "repeated-past" "deadline-no-marker" "both-dates"} found))
+    (is (= (count ids) (count (distinct ids))) "No duplicates for blocks with both dates")))
