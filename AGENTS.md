@@ -25,7 +25,7 @@ Every change MUST preserve these invariants:
 
 ## 2. Worktree Workflow (Mandatory)
 
-Never develop directly on `master` or `logseq-og-fast` in the main checkout. Always isolate each task in a git worktree under `.worktrees/<slug>` (gitignored).
+Default branch is `logseq-og-fast`, always branch from there. Never develop directly on `master` or `logseq-og-fast` in the main checkout. Always isolate each task in a git worktree under `.worktrees/<slug>` (gitignored).
 
 ### Creating a Worktree
 Use branch prefixes `perf/<slug>`, `fix/<slug>`, `feat/<slug>`, or `chore/<slug>`:
