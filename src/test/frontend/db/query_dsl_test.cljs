@@ -491,6 +491,114 @@ tags: [[other]]
          (map :block/content
               (dsl-query "(and [[Parent page]] (not [[Child page]]))")))))
 
+(deftest add-bindings-parse
+  (testing "No full-graph scans when positive clauses already bind ?b / ?p"
+    (are [x y] (= y (:query (query-dsl/parse x)))
+      "(and [[foo]] (not [[bar]]))"
+      '[(page-ref ?b "foo") (not (page-ref ?b "bar"))]
+
+      "(and (not [[bar]]) [[foo]])"
+      '[(page-ref ?b "foo") (not (page-ref ?b "bar"))]
+
+      "(and (page-property status active) [[foo]])"
+      '[(page-property ?p :status "active") (page-ref ?b "foo") [?b :block/page ?p]]
+
+      "(and (page-property status active) (not [[foo]]))"
+      '[(page-property ?p :status "active") [?b :block/page ?p] (not (page-ref ?b "foo"))]
+
+      "(and (page-property foo bar) (not (page-property baz qux)))"
+      '[(page-property ?p :foo "bar") (not (page-property ?p :baz "qux"))]))
+
+  (testing "Negations without a positive binder still bind ?b / ?p first"
+    (are [x y] (= y (:query (query-dsl/parse x)))
+      "(not [[foo]])"
+      '[[?b :block/uuid] (not (page-ref ?b "foo"))]
+
+      "(not (page-property status done))"
+      '[[?p :block/name] (not (page-property ?p :status "done"))]
+
+      "(or [[foo]] (not [[bar]]))"
+      '[[?b :block/uuid] (or (page-ref ?b "foo") (not (page-ref ?b "bar")))]
+
+      "(not (and [[foo]] (page-property x y)))"
+      '[[?b :block/page ?p] (not (page-ref ?b "foo") (page-property ?p :x "y"))]
+
+      "(and (or [[foo]] (not [[bar]])) (and (not [[baz]]) [[qux]]))"
+      '[[?b :block/uuid]
+        (or (page-ref ?b "foo") (not (page-ref ?b "bar")))
+        (and (not (page-ref ?b "baz")) (page-ref ?b "qux"))]))
+
+  (testing "An or whose branches bind different vars runs after the ?b / ?p join"
+    (are [x y] (= y (:query (query-dsl/parse x)))
+      "(or (page-property status active) [[foo]])"
+      '[[?b :block/page ?p] (or (page-property ?p :status "active") (page-ref ?b "foo"))]
+
+      "(and [[foo]] (or (page-property status active) (task now)))"
+      '[(page-ref ?b "foo") [?b :block/page ?p] (or (page-property ?p :status "active") (task ?b #{"NOW"}))]))
+
+  (testing "Queries that need no extra bindings are unchanged"
+    (are [x y] (= y (:query (query-dsl/parse x)))
+      "[[foo]]"
+      '(page-ref ?b "foo")
+
+      "(or [[foo]] [[bar]])"
+      '(or (page-ref ?b "foo") (page-ref ?b "bar"))
+
+      "(and [[foo]] (task now))"
+      '((page-ref ?b "foo") (task ?b #{"NOW"})))))
+
+(deftest add-bindings-queries
+  (load-test-files [{:file/path "pages/page1.md"
+                     :file/content "status:: active
+- b1 [[foo]]
+- b2 [[foo]] [[bar]]
+- b3 [[bar]]
+- b4"}
+                    {:file/path "pages/page2.md"
+                     :file/content "status:: done
+- b5 [[foo]]
+- b6"}])
+
+  (let [page-blocks (fn [page q]
+                      (->> (dsl-query q)
+                           (filter #(= page (get-in % [:block/page :block/name])))
+                           (map :block/content)
+                           set))]
+    (is (= #{"b1 [[foo]]" "b5 [[foo]]"}
+           (set (map :block/content (dsl-query "(and [[foo]] (not [[bar]]))"))))
+        "AND with NOT")
+
+    (is (= #{"b1 [[foo]]" "b5 [[foo]]"}
+           (set (map :block/content (dsl-query "(and (not [[bar]]) [[foo]])"))))
+        "AND with NOT before the positive clause")
+
+    (is (= #{"status:: active\n" "b3 [[bar]]" "b4"}
+           (page-blocks "page1" "(not [[foo]])"))
+        "Standalone NOT")
+
+    (is (= #{"status:: active\n" "b1 [[foo]]" "b2 [[foo]] [[bar]]" "b4"}
+           (page-blocks "page1" "(or [[foo]] (not [[bar]]))"))
+        "OR with a NOT branch")
+
+    (is (= #{"b1 [[foo]]" "b2 [[foo]] [[bar]]"}
+           (set (map :block/content (dsl-query "(and (page-property status active) [[foo]])"))))
+        "Page and block filters")
+
+    (is (= #{"status:: active\n" "b3 [[bar]]" "b4"}
+           (set (map :block/content (dsl-query "(and (page-property status active) (not [[foo]]))"))))
+        "Page filter with block NOT")
+
+    (is (= #{"status:: active\n" "b1 [[foo]]" "b2 [[foo]] [[bar]]" "b3 [[bar]]" "b4" "b5 [[foo]]"}
+           (->> (dsl-query "(or (page-property status active) [[foo]])")
+                (filter #(contains? #{"page1" "page2"} (get-in % [:block/page :block/name])))
+                (map :block/content)
+                set))
+        "OR of page and block filters")
+
+    (let [page-names (set (map :block/name (dsl-query "(not (page-property status done))")))]
+      (is (contains? page-names "page1") "Standalone page NOT keeps other pages")
+      (is (not (contains? page-names "page2")) "Standalone page NOT excludes matching page"))))
+
 (deftest between-queries
   (load-test-files [{:file/path "journals/2020_12_26.md"
                      :file/content "- DONE 26-b1
