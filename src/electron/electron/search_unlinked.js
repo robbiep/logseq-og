@@ -106,7 +106,9 @@ export function searchUnlinkedCandidates (db, terms, excludePageId, limit) {
     const params = excludePage ? [plan.match, excludePageId, cap + 1] : [plan.match, cap + 1]
     const rows = db.prepare(sql).all(...params)
     if (rows.length > cap) return { fallback: true, reason: 'limit' }
-    const eids = rows.map((row) => Number(row.rowid))
+    // Quoted key: SQLite row objects come from native code, and the :advanced
+    // release build would rename a dotted `row.rowid` access (yielding NaN ids).
+    const eids = rows.map((row) => Number(row['rowid']))
     eids.sort((a, b) => a - b)
     return { eids }
   } catch (e) {

@@ -93,6 +93,8 @@
     (is (= full (model/get-page-unlinked-references "foo" (content-eids db)))
         "verifying FTS5-style candidates renders the same groups as the full scan")
     (is (= full (model/get-page-unlinked-references "foo" (shuffle (content-eids db)))))
+    (is (= full (model/get-page-unlinked-references "foo" (set (content-eids db))))
+        "the renderer passes candidates as a set")
     (is (empty? (model/get-page-unlinked-references "foo" [])))))
 
 (deftest long-content-block-ids

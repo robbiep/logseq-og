@@ -1469,7 +1469,10 @@ independent of format as format specific heading characters are stripped"
                           (= page-id (:v (first (d/datoms db :eavt e :block/page))))))
         content-datoms (if (nil? candidate-eids)
                          (d/datoms db :aevt :block/content)
-                         (->> (sort (distinct candidate-eids))
+                         ;; `set`, not `distinct`: cljs `distinct` destructures
+                         ;; its coll with nth, which throws on the set the
+                         ;; renderer passes
+                         (->> (sort (set candidate-eids))
                               (keep #(first (d/datoms db :eavt % :block/content)))))]
     (into []
           (comp (filter #(match? (:v %)))
