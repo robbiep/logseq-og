@@ -1,0 +1,233 @@
+{
+  "commit": "cce4f51c9",
+  "suite": "all",
+  "runner": "node",
+  "branch": "logseq-og-fast",
+  "timestamp": "2026-12-02T21:23:44.579Z",
+  "metrics": {
+    "ingest/parse-and-transact": {
+      "unit": "ms",
+      "heapUsedMb": 123.16,
+      "peakHeapUsedMb": 359.15,
+      "pages": 1274,
+      "max": 6266.21,
+      "iterations": 1,
+      "files": 1003,
+      "pagesPerSec": 159.75,
+      "rssMb": 530.5,
+      "p50": 6266.21,
+      "p95": 6266.21,
+      "datoms": 124451
+    },
+    "persist/db->string": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 148.2,
+      "p95": 154.63,
+      "max": 154.63,
+      "heapUsedMb": 127.94,
+      "rssMb": 551.22,
+      "bytes": 6529570
+    },
+    "persist/string->db": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 355.5,
+      "p95": 374.72,
+      "max": 374.72,
+      "heapUsedMb": 128.11,
+      "rssMb": 813.69
+    },
+    "query/dsl-page-ref-hub": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 5.07,
+      "p95": 6.92,
+      "max": 6.92,
+      "heapUsedMb": 123.15,
+      "rssMb": 807.45,
+      "resultCount": 162
+    },
+    "query/dsl-and-not": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 5.96,
+      "p95": 7.44,
+      "max": 7.44,
+      "heapUsedMb": 123.29,
+      "rssMb": 807.5,
+      "resultCount": 157
+    },
+    "query/dsl-between-7d": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 4.7,
+      "p95": 6.65,
+      "max": 6.65,
+      "heapUsedMb": 123.1,
+      "rssMb": 807.5,
+      "resultCount": 84
+    },
+    "query/dsl-task-todo": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 4.53,
+      "p95": 5.78,
+      "max": 5.78,
+      "heapUsedMb": 123.33,
+      "rssMb": 807.52,
+      "resultCount": 113
+    },
+    "query/dsl-page-tags": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 0.69,
+      "p95": 0.92,
+      "max": 0.92,
+      "heapUsedMb": 122.98,
+      "rssMb": 807.53,
+      "resultCount": 3
+    },
+    "model/get-latest-journals": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 0.37,
+      "p95": 0.46,
+      "max": 0.46,
+      "heapUsedMb": 122.93,
+      "rssMb": 812.98
+    },
+    "model/get-pages-that-mentioned-page": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 1.82,
+      "p95": 2.63,
+      "max": 2.63,
+      "heapUsedMb": 123.14,
+      "rssMb": 813.02,
+      "resultCount": 68
+    },
+    "model/get-file-page-id": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 0.02,
+      "p95": 0.03,
+      "max": 0.03,
+      "heapUsedMb": 123.03,
+      "rssMb": 813
+    },
+    "model/has-children": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 9.08,
+      "p95": 10.08,
+      "max": 10.08,
+      "heapUsedMb": 123.36,
+      "rssMb": 813.09,
+      "callsPerIteration": 1000
+    },
+    "graph/get-pages-relation": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 27.94,
+      "p95": 31.84,
+      "max": 31.84,
+      "heapUsedMb": 125.77,
+      "rssMb": 813.23,
+      "resultCount": 6740
+    },
+    "graph/build-page-graph": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 15.06,
+      "p95": 16.53,
+      "max": 16.53,
+      "heapUsedMb": 123.46,
+      "rssMb": 813.28,
+      "nodes": 77
+    },
+    "diffs/compute-diffs": {
+      "deleted": 5,
+      "unit": "ms",
+      "added": 5,
+      "heapUsedMb": 123.62,
+      "modified": 10,
+      "max": 9.19,
+      "iterations": 5,
+      "files": 1003,
+      "rssMb": 813.28,
+      "p50": 5.38,
+      "p95": 9.19
+    },
+    "react/refresh": {
+      "unit": "ms",
+      "iterations": 50,
+      "p50": 0.73,
+      "p95": 1.15,
+      "max": 1.6,
+      "heapUsedMb": 124.38,
+      "rssMb": 813.33,
+      "registeredQueries": 50
+    },
+    "react/unchanged-watch-fires": {
+      "unit": "count",
+      "value": 0
+    },
+    "react/watch-fires": {
+      "unit": "count",
+      "value": 0
+    },
+    "react-custom/content-edit-unrelated": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 22.35,
+      "p95": 24.69,
+      "max": 25.02,
+      "heapUsedMb": 126.84,
+      "rssMb": 814.17,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/content-edit-unrelated-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/content-edit-displayed": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 19.5,
+      "p95": 24.83,
+      "max": 26.23,
+      "heapUsedMb": 126.46,
+      "rssMb": 814.61,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/content-edit-displayed-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/marker-edit": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 16.75,
+      "p95": 20.5,
+      "max": 21.54,
+      "heapUsedMb": 126.6,
+      "rssMb": 814.81,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/marker-edit-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/query-state-after-navigation": {
+      "unit": "count",
+      "value": 500,
+      "pagesVisited": 500,
+      "heapUsedMb": 129.22,
+      "rssMb": 814.97
+    }
+  },
+  "profile": "1k",
+  "nodeVersion": "v24.11.1",
+  "schemaVersion": 1
+}

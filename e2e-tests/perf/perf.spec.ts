@@ -14,6 +14,7 @@
  *                         or large-5k-blocks for the adversarial profile).
  *   BENCH_HUB_ITERATIONS  measured opens of the target page (default 5).
  *   BENCH_EXPECT_REFS=1   also wait for linked refs on a custom BENCH_TARGET_PAGE.
+ *   BENCH_UNLINKED_ITERATIONS  measured Unlinked References expansions (default 5).
  *   BENCH_TIMEOUT_MS      per-test timeout (default 5 min; raise for 50k/100k).
  *   BENCH_KEEP_TMP=1      keep the temp working copy / HOME / userData dirs.
  *
@@ -36,6 +37,7 @@ const profile = process.env.BENCH_PROFILE || (process.env.BENCH_GRAPH_DIR ? 'cus
 const outJson = path.resolve(process.env.BENCH_OUT_JSON || `tmp/bench-e2e-${profile}.json`)
 const appDir = path.resolve(process.env.BENCH_APP_DIR || path.join(repoRoot, 'static'))
 const hubIterations = Number(process.env.BENCH_HUB_ITERATIONS) || 5
+const unlinkedIterations = Number(process.env.BENCH_UNLINKED_ITERATIONS) || 5
 const KEYSTROKES = 'the quick brown fox jumps over'.slice(0, 30)
 const MEMORY_SAMPLES = 5
 const MB = 1024 * 1024
@@ -398,5 +400,42 @@ test.describe.serial('electron perf', () => {
       heapHeadroomMb: round(heapLimitMb - heap.max),
     }
     console.log('electron/renderer-memory:', metrics['electron/renderer-memory'])
+  })
+
+  // T2-07 impact metric: click the collapsed "Unlinked References" header on the
+  // target page and time until its count is rendered. The count only appears
+  // once the result is computed (it reads " Unlinked References" before), so this
+  // covers the full DataScript scan on the baseline and the async FTS5 lookup +
+  // candidate verification after T2-07. Each iteration remounts the page from
+  // the journals home, which drops the cached query, so every sample is cold.
+  // Optional: not part of the required metric set in afterAll.
+  test('expand-unlinked-references', async () => {
+    const samples: number[] = []
+    let count: number | null = null
+    for (let i = 0; i < unlinkedIterations; i++) {
+      await page.evaluate(() => { window.location.hash = '#/' })
+      await guard(page.waitForSelector('#journals .ls-block', { timeout: 60_000 }))
+      await openTargetPage(test.info().timeout)
+      // Unlinked references render after the (lazy) linked references.
+      await guard(page.waitForFunction(() => {
+        if (document.querySelector('.references.page-unlinked .foldable-title')) return true
+        const sc = document.querySelector('#main-content-container')
+        if (sc) sc.scrollTop = sc.scrollHeight
+        return false
+      }, undefined, { polling: 'raf', timeout: 60_000 }))
+      const header = page.locator('.references.page-unlinked h2').first()
+      expect(await header.textContent(), 'unlinked references should start collapsed').not.toMatch(/^\s*\d/)
+
+      const t0 = performance.now()
+      await header.dispatchEvent('mousedown')
+      await guard(page.waitForFunction(() => {
+        const h = document.querySelector('.references.page-unlinked h2')
+        return !!h && /^\s*\d+/.test(h.textContent || '')
+      }, undefined, { polling: 'raf', timeout: test.info().timeout }))
+      samples.push(performance.now() - t0)
+      count = Number(((await header.textContent()) || '').trim().match(/^\d+/)?.[0] ?? NaN)
+    }
+    await recordMs('electron/expand-unlinked-references', samples,
+      { page: targetPage, firstMs: round(samples[0]), resultCount: count })
   })
 })
