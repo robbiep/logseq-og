@@ -87,11 +87,15 @@
      [?b :block/priority ?priority]
      [(contains? ?priorities ?priority)]]
 
+   ;; Clause order matters: DataScript evaluates :where clauses left-to-right
+   ;; with no cost-based planner. Selective lookups (e.g. :block/name, which is
+   ;; unique and therefore indexed) come before broad attribute scans such as
+   ;; :block/page, :block/path-refs, :block/tags and :block/namespace.
    :page-tags
    '[(page-tags ?p ?tags)
-     [?p :block/tags ?t]
+     [(identity ?tags) [?tag ...]]
      [?t :block/name ?tag]
-     [(contains? ?tags ?tag)]]
+     [?p :block/tags ?t]]
 
    :all-page-tags
    '[(all-page-tags ?p)
@@ -99,11 +103,11 @@
 
    :between
    '[(between ?b ?start ?end)
-     [?b :block/page ?p]
-     [?p :block/journal? true]
      [?p :block/journal-day ?d]
      [(>= ?d ?start)]
-     [(<= ?d ?end)]]
+     [(<= ?d ?end)]
+     [?p :block/journal? true]
+     [?b :block/page ?p]]
 
    :has-property
    '[(has-property ?b ?prop)
@@ -118,13 +122,13 @@
 
    :page
    '[(page ?b ?page-name)
-     [?b :block/page ?bp]
-     [?bp :block/name ?page-name]]
+     [?bp :block/name ?page-name]
+     [?b :block/page ?bp]]
 
    :namespace
    '[(namespace ?p ?namespace)
-     [?p :block/namespace ?parent]
-     [?parent :block/name ?namespace]]
+     [?parent :block/name ?namespace]
+     [?p :block/namespace ?parent]]
 
    :property
    '[(property ?b ?key ?val)
@@ -139,5 +143,5 @@
 
    :page-ref
    '[(page-ref ?b ?page-name)
-     [?b :block/path-refs ?br]
-     [?br :block/name ?page-name]]})
+     [?br :block/name ?page-name]
+     [?b :block/path-refs ?br]]})
