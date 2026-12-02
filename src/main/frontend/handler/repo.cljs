@@ -144,7 +144,9 @@
                                              :skip-db-transact? skip-db-transact?}
                                             ;; To avoid skipping the `:or` bounds for keyword destructuring
                                             (when (some? extracted-block-ids) {:extracted-block-ids extracted-block-ids})
-                                            (when (some? verbose) {:verbose verbose}))))
+                                            ;; Only log per-file parse start/finish in dev or when explicitly asked,
+                                            ;; otherwise a large import emits 2 console logs per file
+                                            {:verbose (boolean (or verbose config/dev?))})))
     (state/set-parsing-state! (fn [m]
                                 (update m :finished inc)))
     @*file-tx
@@ -156,6 +158,14 @@
       (state/set-parsing-state! (fn [m]
                                   (update m :finished inc)))
       nil)))
+
+(defn- import-batch-tx-meta
+  "Tx meta for batched import transactions. Propagates :new-graph? so that
+  per-tx listeners (search sync, multi-window dbsync) are skipped during the
+  initial import; the search index is rebuilt on :graph/added instead."
+  [opts]
+  (cond-> {:from-disk? true}
+    (:new-graph? opts) (assoc :new-graph? true)))
 
 (defn- after-parse
   [repo-url re-render? re-render-opts opts graph-added-chan]
@@ -181,6 +191,7 @@
         graph-added-chan (async/promise-chan)
         total (count supported-files)
         large-graph? (> total 1000)
+        tx-meta (import-batch-tx-meta opts)
         *page-names (atom #{})
         *page-name->path (atom {})
         *extracted-block-ids (atom #{})]
@@ -198,20 +209,26 @@
                                                (select-keys opts [:new-graph? :verbose])
                                                :skip-db-transact? false)))
         (after-parse repo-url re-render? re-render-opts opts graph-added-chan))
-      (async/go-loop [tx []]
+      (async/go-loop [tx []
+                      last-yield-ms (.now js/performance)]
         (if-let [item (async/<! chan)]
           (let [[idx file] item
                 whiteboard? (gp-config/whiteboard? (:file/path file))
+                ;; Yield to the UI on a ~16ms frame budget instead of a fixed file
+                ;; count, avoiding thousands of clamped timers on large graphs
                 yield-for-ui? (or (not large-graph?)
-                                  (zero? (rem idx 10))
+                                  (>= (- (.now js/performance) last-yield-ms) 16)
                                   (<= (- total idx) 10)
                                   whiteboard?)]
             (state/set-parsing-state! (fn [m]
                                         (assoc m :current-parsing-file (:file/path file))))
 
-            (when yield-for-ui? (async/<! (async/timeout 1)))
+            (let [last-yield-ms (if yield-for-ui?
+                                  (do (async/<! (async/timeout 0))
+                                      (.now js/performance))
+                                  last-yield-ms)
 
-            (let [opts' (-> (select-keys opts [:new-graph? :verbose])
+                  opts' (-> (select-keys opts [:new-graph? :verbose])
                             (assoc :extracted-block-ids *extracted-block-ids))
                   ;; whiteboards might have conflicting block IDs so that db transaction could be failed
                   opts' (if whiteboard?
@@ -233,17 +250,17 @@
                                                            :status :warning
                                                            :clear? false}])
                                        tx)
-                        :else (concat tx result))
+                        :else (into tx result))
                   _ (when (and page-name (not page-exists?))
                       (swap! *page-names conj page-name)
                       (swap! *page-name->path assoc page-name (:file/path file)))
                   tx' (if (or whiteboard? (zero? (rem (inc idx) 100)))
-                        (do (db/transact! repo-url tx' {:from-disk? true})
+                        (do (db/transact! repo-url tx' tx-meta)
                             [])
                         tx')]
-              (recur tx')))
+              (recur tx' last-yield-ms)))
           (do
-            (when (seq tx) (db/transact! repo-url tx {:from-disk? true}))
+            (when (seq tx) (db/transact! repo-url tx tx-meta))
             (after-parse repo-url re-render? re-render-opts opts graph-added-chan)))))
     graph-added-chan))
 
