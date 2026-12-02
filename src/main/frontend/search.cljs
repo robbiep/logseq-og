@@ -3,6 +3,7 @@
   search. Most of these fns depend on the search protocol"
   (:require [cljs-bean.core :as bean]
             [clojure.string :as string]
+            [electron.ipc :as ipc]
             [logseq.graph-parser.config :as gp-config]
             [frontend.db :as db]
             [frontend.db.model :as db-model]
@@ -364,3 +365,33 @@
   [repo]
   (when-let [engine (get-engine repo)]
     (protocol/remove-db! engine)))
+
+(defn <get-page-unlinked-candidates
+  "T2-07: candidate block ids for the unlinked references of `page-id`, looked up
+  in the Electron SQLite FTS5 index instead of scanning every block.
+
+  Resolves to `{:eids #{...}}` (a superset of the real matches, to be verified
+  with `frontend.db.model/filter-unlinked-block-ids`) or `{:fallback? true}`
+  when the caller must do the full DataScript scan: not on Electron, no search
+  index, a term FTS5 can't tokenize reliably (e.g. CJK), too many candidates,
+  or an IPC error."
+  [repo page-id terms]
+  (if-not (and (util/electron?) repo page-id (seq terms))
+    (p/resolved {:fallback? true :reason "unsupported"})
+    (let [remove-accents? (state/enable-search-remove-accents?)
+          ;; The index stores `util/search-normalize`d content, see
+          ;; frontend.search.db/sanitize
+          fts-terms (mapv #(util/search-normalize % remove-accents?) terms)]
+      (-> (p/let [result (ipc/ipc "search-unlinked-candidates" repo fts-terms page-id nil)]
+            (let [{:keys [eids fallback? reason]} (bean/->clj result)]
+              (if (or fallback? (not (sequential? eids)))
+                {:fallback? true :reason (or reason "no-result")}
+                (if-let [db (db/get-db repo)]
+                  ;; Over-long blocks are not in the index, add them back
+                  {:eids (into (set eids)
+                               (db-model/get-long-content-block-ids
+                                db (state/block-content-max-length repo)))}
+                  {:fallback? true :reason "no-db"}))))
+          (p/catch (fn [e]
+                     (js/console.error "search-unlinked-candidates failed" e)
+                     {:fallback? true :reason "ipc-error"}))))))
