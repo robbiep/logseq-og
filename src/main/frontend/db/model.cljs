@@ -8,6 +8,7 @@
             [datascript.core :as d]
             [frontend.date :as date]
             [frontend.db.conn :as conn]
+            [frontend.db.page-name-index :as page-name-index]
             [frontend.db.property-index :as property-index]
             [frontend.db.react :as react]
             [frontend.db.utils :as db-utils]
@@ -1730,10 +1731,9 @@ independent of format as format specific heading characters are stripped"
             page-exist? (db-utils/entity repo [:block/name page])
             ids (if page-exist?
                   '()
-                  (->> (d/datoms db :aevt :block/name)
-                       (filter (fn [datom]
-                                 (string/ends-with? (:v datom) (str "/" page))))
-                       (map :e)))]
+                  (sort (page-name-index/suffix-eids (conn/datascript-db repo)
+                                                     (conn/get-db repo false)
+                                                     page)))]
         (when (seq ids)
           (db-utils/pull-many repo
                               '[:db/id :block/name :block/original-name

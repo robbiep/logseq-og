@@ -6,6 +6,7 @@
             [frontend.state :as state]
             [frontend.config :as config]
             [frontend.util.text :as text-util]
+            [frontend.db.page-name-index :as page-name-index]
             [logseq.graph-parser.text :as text]
             [logseq.db :as ldb]
             [logseq.graph-parser.util :as gp-util]))
@@ -83,11 +84,13 @@
          conn)))))
 
 (defn reset-conn! [conn db]
+  (page-name-index/clear-conn! conn)
   (clear-property-index! {:conn conn})
   (reset! conn db))
 
 (defn remove-conn!
   [repo]
+  (page-name-index/clear! (datascript-db repo))
   (clear-property-index! {:db-name (datascript-db repo)})
   (swap! conns dissoc (datascript-db repo)))
 
@@ -103,5 +106,6 @@
 
 (defn destroy-all!
   []
+  (page-name-index/clear!)
   (reset! property-indexes {})
   (reset! conns {}))
