@@ -1,5 +1,6 @@
 (ns frontend.db.model-test
-  (:require [cljs.test :refer [use-fixtures deftest is are]]
+  (:require [cljs.test :refer [use-fixtures deftest is are testing]]
+            [clojure.string :as string]
             [frontend.db.model :as model]
             [frontend.db :as db]
             [frontend.db.conn :as conn]
@@ -40,6 +41,54 @@
   (is (= '()
          (map :block/name (model/get-page-namespace-routes test-helper/test-db "b/c")))
       "Empty if page exists"))
+
+(defn- scan-routes
+  [page]
+  (->> (d/datoms (conn/get-db test-helper/test-db) :aevt :block/name)
+       (filter #(string/ends-with? (:v %) (str "/" page)))
+       (map :e)
+       sort))
+
+(defn- route-ids [page]
+  (map :db/id (model/get-page-namespace-routes test-helper/test-db page)))
+
+(defn- check-parity!
+  []
+  (doseq [page ["c" "b/c" "d" "c/d" "b/c/d" "x" "y" "z" "o" "n/o" "zz" "y/z"]]
+    (when-not (d/entity (conn/get-db test-helper/test-db) [:block/name page])
+      (is (= (scan-routes page) (route-ids page)) (str "routes " page)))))
+
+(deftest page-name-index-namespace-lookups
+  (load-test-files [{:file/path "pages/a.b.c.d.md" :file/content "foo"}
+                    {:file/path "pages/b.c.md" :file/content "bar"}
+                    {:file/path "pages/x.y.md" :file/content "baz"}])
+  (is (= ["a/b/c/d"] (map :block/name (model/get-page-namespace-routes test-helper/test-db "c/d")))
+      "multi-segment suffix")
+  (is (= ["a/b/c/d"] (map :block/name (model/get-page-namespace-routes test-helper/test-db "d")))
+      "single-segment suffix of a 4-level namespace")
+  (is (nil? (model/get-page-namespace-routes test-helper/test-db "nonexistent")))
+  (check-parity!)
+
+  (let [conn (conn/get-db test-helper/test-db false)]
+    (testing "add"
+      (d/transact! conn [{:block/name "q/c/d" :block/original-name "q/c/d"}])
+      (is (some #{"q/c/d"} (map :block/name (model/get-page-namespace-routes test-helper/test-db "d"))))
+      (check-parity!))
+    (testing "rename"
+      (let [eid (:db/id (d/entity @conn [:block/name "q/c/d"]))]
+        (d/transact! conn [[:db/add eid :block/name "y/z"]])
+        (is (not (some #{eid} (route-ids "d"))))
+        (is (= [eid] (route-ids "z")))
+        (check-parity!)))
+    (testing "delete"
+      (let [eid (:db/id (d/entity @conn [:block/name "y/z"]))]
+        (d/transact! conn [[:db/retractEntity eid]])
+        (is (nil? (model/get-page-namespace-routes test-helper/test-db "z")))
+        (check-parity!)))
+    (testing "reset-conn! rebuilds the index"
+      (conn/reset-conn! conn (d/db-with @conn [{:block/name "m/n/o" :block/original-name "m/n/o"}]))
+      (is (= ["m/n/o"] (map :block/name (model/get-page-namespace-routes test-helper/test-db "o"))))
+      (check-parity!))))
 
 (deftest test-page-alias-with-multiple-alias
   (load-test-files [{:file/path "aa.md"
