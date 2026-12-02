@@ -1,0 +1,184 @@
+{
+  "commit": "b9e8c0c4e",
+  "suite": "all",
+  "runner": "node",
+  "branch": "logseq-og-fast",
+  "timestamp": "2026-12-02T12:13:39.461Z",
+  "metrics": {
+    "ingest/parse-and-transact": {
+      "unit": "ms",
+      "heapUsedMb": 273.21,
+      "peakHeapUsedMb": 629.71,
+      "pages": 5452,
+      "max": 36272.44,
+      "iterations": 1,
+      "files": 5001,
+      "pagesPerSec": 137.85,
+      "rssMb": 829.86,
+      "p50": 36272.44,
+      "p95": 36272.44,
+      "datoms": 615402
+    },
+    "persist/db->string": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 694.34,
+      "p95": 716.76,
+      "max": 716.76,
+      "heapUsedMb": 303.08,
+      "rssMb": 1557.97,
+      "bytes": 32915184
+    },
+    "persist/string->db": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 1710.71,
+      "p95": 1789.93,
+      "max": 1789.93,
+      "heapUsedMb": 295.24,
+      "rssMb": 2043.31
+    },
+    "query/dsl-page-ref-hub": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 49.45,
+      "p95": 52.48,
+      "max": 52.48,
+      "heapUsedMb": 268.28,
+      "rssMb": 2012.47,
+      "resultCount": 965
+    },
+    "query/dsl-and-not": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 151.7,
+      "p95": 164.39,
+      "max": 164.39,
+      "heapUsedMb": 258.14,
+      "rssMb": 2004.95,
+      "resultCount": 929
+    },
+    "query/dsl-between-7d": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 31.65,
+      "p95": 33.63,
+      "max": 33.63,
+      "heapUsedMb": 255.05,
+      "rssMb": 2005.14,
+      "resultCount": 84
+    },
+    "query/dsl-task-todo": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 14.52,
+      "p95": 20.09,
+      "max": 20.09,
+      "heapUsedMb": 257.2,
+      "rssMb": 2005.27,
+      "resultCount": 566
+    },
+    "query/dsl-page-tags": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 1.83,
+      "p95": 2.57,
+      "max": 2.57,
+      "heapUsedMb": 254.88,
+      "rssMb": 2005.27,
+      "resultCount": 9
+    },
+    "model/get-latest-journals": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 22.24,
+      "p95": 26.19,
+      "max": 26.19,
+      "heapUsedMb": 256.13,
+      "rssMb": 2010.56
+    },
+    "model/get-pages-that-mentioned-page": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 190.7,
+      "p95": 202.42,
+      "max": 202.42,
+      "heapUsedMb": 256.6,
+      "rssMb": 2010.92,
+      "resultCount": 388
+    },
+    "model/get-file-page-id": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 1.83,
+      "p95": 4.98,
+      "max": 4.98,
+      "heapUsedMb": 256.28,
+      "rssMb": 2010.92
+    },
+    "model/has-children": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 13.02,
+      "p95": 14.03,
+      "max": 14.03,
+      "heapUsedMb": 256.6,
+      "rssMb": 2010.92,
+      "callsPerIteration": 1000
+    },
+    "graph/get-pages-relation": {
+      "unit": "ms",
+      "iterations": 1,
+      "p50": 265453.76,
+      "p95": 265453.76,
+      "max": 265453.76,
+      "heapUsedMb": 256.63,
+      "rssMb": 2011.09,
+      "resultCount": 33809
+    },
+    "graph/build-page-graph": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 449.42,
+      "p95": 471.76,
+      "max": 471.76,
+      "heapUsedMb": 257.15,
+      "rssMb": 2011.53,
+      "nodes": 397
+    },
+    "diffs/compute-diffs": {
+      "deleted": 5,
+      "unit": "ms",
+      "added": 5,
+      "heapUsedMb": 257.11,
+      "modified": 10,
+      "max": 5158.01,
+      "iterations": 4,
+      "files": 5001,
+      "rssMb": 2011.61,
+      "p50": 5068.4,
+      "p95": 5158.01
+    },
+    "react/refresh": {
+      "unit": "ms",
+      "iterations": 50,
+      "p50": 3.7,
+      "p95": 12.77,
+      "max": 15.11,
+      "heapUsedMb": 257.82,
+      "rssMb": 2011.64,
+      "registeredQueries": 50
+    },
+    "react/unchanged-watch-fires": {
+      "unit": "count",
+      "value": 72
+    },
+    "react/watch-fires": {
+      "unit": "count",
+      "value": 72
+    }
+  },
+  "profile": "5k",
+  "nodeVersion": "v24.11.1",
+  "schemaVersion": 1
+}
