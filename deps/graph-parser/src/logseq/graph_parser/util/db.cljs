@@ -95,13 +95,25 @@ it will return 1622433600000, which is equivalent to Mon May 31 2021 00 :00:00."
   (when-let [current-block (and current-block-uuid (d/entity db [:block/uuid current-block-uuid]))]
     (get-in current-block [:block/page :block/name])))
 
+;; Entity-valued inputs that can't be resolved fall back to an entity id that
+;; never matches. Returning the raw keyword (the generic fallback in
+;; `resolve-input`) is unsafe here: DataScript >= 1.6.4 substitutes bound
+;; scalar inputs into patterns as constants, so a keyword in an entity or ref
+;; position is resolved as an ident via `entid-strict` and throws
+;; "Nothing found for entity id" instead of matching nothing.
+(def unresolved-entity-id
+  "Entity id that is never assigned by DataScript (ids start at 1)"
+  -1)
+
 (defmethod resolve-keyword-input :current-block [db _ {:keys [current-block-uuid]}]
-  (when current-block-uuid
-    (:db/id (d/entity db [:block/uuid current-block-uuid]))))
+  (or (when current-block-uuid
+        (:db/id (d/entity db [:block/uuid current-block-uuid])))
+      unresolved-entity-id))
 
 (defmethod resolve-keyword-input :parent-block [db _ {:keys [current-block-uuid]}]
-  (when current-block-uuid
-    (:db/id (:block/parent (d/entity db [:block/uuid current-block-uuid])))))
+  (or (when current-block-uuid
+        (:db/id (:block/parent (d/entity db [:block/uuid current-block-uuid]))))
+      unresolved-entity-id))
 
 (defmethod resolve-keyword-input :today [_ _ _]
   (date->int (t/today)))

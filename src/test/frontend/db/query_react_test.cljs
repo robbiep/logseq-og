@@ -132,7 +132,15 @@ adds rules that users often use"
                                         :in $ ?parent-block
                                         :where [?parent-block :block/parent]]}
                               {:current-block-uuid block-uuid}))))
-      ":parent-block input resolves to parent of current blocks's :db/id"))
+      ":parent-block input resolves to parent of current blocks's :db/id")
+
+  (is (= []
+         (map :block/content
+              (custom-query {:inputs [:parent-block]
+                             :query '[:find (pull ?b [*])
+                                      :in $ ?parent-block
+                                      :where [?b :block/parent ?parent-block]]})))
+      ":parent-block input doesn't resolve when current-block-uuid is not provided"))
 
 (deftest resolve-input-for-journal-date-inputs
   (load-test-files [{:file/path "journals/2023_01_01.md"
