@@ -120,6 +120,19 @@
           :links links
           :page-name->original-name page-name->original-name})))))
 
+(defn- page-names->original-names
+  "Map each existing page's `:block/name` in `page-names` to its original name.
+  Only looks up the given names instead of pulling every page in the graph."
+  [repo page-names]
+  (into {}
+        (comp
+         (filter string?)
+         (distinct)
+         (keep (fn [page-name]
+                 (when-let [page (db/entity repo [:block/name page-name])]
+                   [page-name (db/get-original-name page)]))))
+        page-names))
+
 (defn build-page-graph
   [page theme show-journal]
   (let [dark? (= "dark" theme)]
@@ -130,7 +143,15 @@
             tags (remove #(= page %) tags)
             ref-pages (db/get-page-referenced-pages repo page)
             mentioned-pages (db/get-pages-that-mentioned-page repo page show-journal)
-            namespaces (db/get-all-namespace-relation repo)
+            nodes (->> (concat
+                        [page]
+                        (map first ref-pages)
+                        (map first mentioned-pages)
+                        tags)
+                       (remove nil?)
+                       (distinct))
+            ;; Only namespace relations touching this local graph's pages
+            namespaces (db/get-namespace-relations-for-pages repo nodes)
             links (concat
                    namespaces
                    (map (fn [[p _aliases]]
@@ -144,33 +165,17 @@
                                      (map first mentioned-pages))
                              (remove nil?)
                              (set))
-            other-pages-links (mapcat
-                               (fn [page]
-                                 (let [ref-pages (-> (map first (db/get-page-referenced-pages repo page))
-                                                     (set)
-                                                     (set/intersection other-pages))
-                                       mentioned-pages (-> (map first (db/get-pages-that-mentioned-page repo page show-journal))
-                                                           (set)
-                                                           (set/intersection other-pages))]
-                                   (concat
-                                    (map (fn [p] [page p]) ref-pages)
-                                    (map (fn [p] [p page]) mentioned-pages))))
-                               other-pages)
+            ;; One batched, non-reactive pass instead of 2 queries per page
+            other-pages-links (db/get-pages-links-among repo other-pages show-journal)
             links (->> (concat links other-pages-links)
                        (remove nil?)
                        (distinct)
                        (build-links))
-            nodes (->> (concat
-                        [page]
-                        (map first ref-pages)
-                        (map first mentioned-pages)
-                        tags)
-                       (remove nil?)
-                       (distinct))
             nodes (build-nodes dark? page links (set tags) nodes namespaces)
-            full-pages (db/get-all-pages repo)
-            all-pages (map db/get-original-name full-pages)
-            page-name->original-name (zipmap (map :block/name full-pages) all-pages)]
+            page-name->original-name (page-names->original-names
+                                      repo
+                                      (concat (map :id nodes)
+                                              (mapcat (juxt :source :target) links)))]
         (normalize-page-name
          {:nodes nodes
           :links links

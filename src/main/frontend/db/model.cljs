@@ -106,6 +106,27 @@
          [?e :block/name ?parent]]
     (conn/get-db repo)))
 
+(defn get-namespace-relations-for-pages
+  "Like `get-all-namespace-relation`, but only returns the `[page-name parent]`
+  relations in which either the child or the parent is one of `page-names`.
+  Uses entity/index lookups so cost is proportional to `page-names`."
+  [repo page-names]
+  (when-let [db (conn/get-db repo)]
+    (let [page-name (fn [eid] (:v (first (d/datoms db :eavt eid :block/name))))]
+      (into #{}
+            (comp
+             (filter string?)
+             (distinct)
+             (mapcat (fn [pname]
+                       (when-let [eid (:e (first (d/datoms db :avet :block/name pname)))]
+                         (let [parent (some->> (d/datoms db :eavt eid :block/namespace) first :v page-name)
+                               children (keep (fn [datom] (page-name (:e datom)))
+                                              (d/datoms db :avet :block/namespace eid))]
+                           (cond-> (map (fn [child] [child pname]) children)
+                             parent
+                             (conj [pname parent])))))))
+            page-names))))
+
 (defn get-all-namespace-parents
   [repo]
   (->> (get-all-namespace-relation repo)
@@ -328,6 +349,22 @@ independent of format as format specific heading characters are stripped"
      db-utils/seq-flatten
      (set)
      (set/union #{page-id}))))
+
+(defn page-alias-ids
+  "Index-only equivalent of `page-alias-set` for a page's `page-id`: the page
+  itself plus every page reachable through up to two `:block/alias` hops in
+  the same direction (mirrors the `:alias` rule in `logseq.db.rules`). Avoids
+  the rule's full scan of `:block/alias` datoms."
+  [db page-id]
+  (let [fwd (fn [eid] (map :v (d/datoms db :eavt eid :block/alias)))
+        bwd (fn [eid] (map :e (d/datoms db :avet :block/alias eid)))
+        fwd-1 (fwd page-id)
+        bwd-1 (bwd page-id)]
+    (-> #{page-id}
+        (into fwd-1)
+        (into bwd-1)
+        (into (mapcat fwd) fwd-1)
+        (into (mapcat bwd) bwd-1))))
 
 (defn get-entities-by-ids
   ([ids]
@@ -1148,31 +1185,48 @@ independent of format as format specific heading characters are stripped"
 
 (defn- get-unnecessary-namespaces-name
   "Return unnecessary namespace from a list of page's name"
-  [pages-list]
-  (->> pages-list
-       (remove nil?)
-       (mapcat get-parents-namespace-list)
-       distinct))
+  ([pages-list]
+   (get-unnecessary-namespaces-name pages-list get-parents-namespace-list))
+  ([pages-list parents-fn]
+   (->> pages-list
+        (remove nil?)
+        (mapcat parents-fn)
+        distinct)))
 
 (defn- remove-nested-namespaces-link
-  "Remove relations between pages and their nested namespace"
+  "Remove relations between pages and their nested namespace.
+
+  O(E): relations are grouped by source page once (preserving first-seen order)
+  and each group's redundant parent namespaces are looked up in a set. Native
+  JS Map/Set are used for the (string) page names to avoid re-hashing
+  thousands of distinct strings on large graphs."
   [pages-relations]
-  (let [pages-relations-to-return (distinct (mapcat
-                                             identity
-                                             (for [item (for [a-link-from (mapv (fn [a-rel] (first a-rel)) pages-relations)]
-                                                          [a-link-from (mapv
-                                                                        (fn [a-rel] (second a-rel))
-                                                                        (filterv
-                                                                         (fn [link-target] (=  a-link-from (first link-target)))
-                                                                         pages-relations))])
-                                                   :let [list-to (get item 1)
-                                                         page (get item 0)
-                                                         namespaces-to-remove (get-unnecessary-namespaces-name list-to)
-                                                         list-to-without-nested-ns (filterv (fn [elem] (not (some #{elem} namespaces-to-remove))) list-to)
-                                                         node-links (for [item-ok list-to-without-nested-ns]
-                                                                      [page item-ok])]]
-                                               (seq node-links))))]
-    pages-relations-to-return))
+  (let [groups (js/Map.)
+        _ (doseq [[from to] pages-relations]
+            (if-let [targets (.get groups from)]
+              (.push targets to)
+              (.set groups from #js [to])))
+        ;; Targets repeat across source pages; parse each target's parents once
+        parents-cache (js/Map.)
+        parents-of (fn [target]
+                     (if (.has parents-cache target)
+                       (.get parents-cache target)
+                       (let [parents (get-parents-namespace-list target)]
+                         (.set parents-cache target parents)
+                         parents)))]
+    (persistent!
+     (reduce
+      (fn [result [page list-to]]
+        (let [namespaces-to-remove (js/Set. (to-array (get-unnecessary-namespaces-name list-to parents-of)))
+              seen (js/Set.)]
+          (areduce list-to i result result
+                   (let [target (aget list-to i)]
+                     (if (or (.has namespaces-to-remove target) (.has seen target))
+                       result
+                       (do (.add seen target)
+                           (conj! result [page target])))))))
+      (transient [])
+      (es6-iterator-seq (.entries groups))))))
 
 ;; Ignore files with empty blocks for now
 (defn get-pages-relation
@@ -1223,6 +1277,47 @@ independent of format as format specific heading characters are stripped"
                                react
                                db-utils/seq-flatten)]
       (mapv (fn [page] [page (get-page-alias repo page)]) mentioned-pages))))
+
+(defn get-pages-links-among
+  "Non-reactive, batched equivalent of calling `get-page-referenced-pages` and
+  `get-pages-that-mentioned-page` for every page in `page-names` and keeping
+  only the edges whose other end is also in `page-names`.
+
+  Returns a set of `[from-page-name to-page-name]` edges. Cost is proportional
+  to the blocks on / references to the given pages (index lookups only), not to
+  the size of the whole graph."
+  [repo page-names include-journals]
+  (when-let [db (conn/get-db repo)]
+    (let [page-names (set page-names)
+          page-name (fn [eid] (:v (first (d/datoms db :eavt eid :block/name))))]
+      (persistent!
+       (reduce
+        (fn [acc page]
+          (let [alias-ids (some->> (:e (first (d/datoms db :avet :block/name (util/safe-page-name-sanity-lc page))))
+                                   (page-alias-ids db))
+                ;; Same as get-page-referenced-pages: blocks on `page` (or its
+                ;; aliases) referencing another page
+                ref-edges (for [alias-id alias-ids
+                                block-datom (d/datoms db :avet :block/page alias-id)
+                                ref-datom (d/datoms db :eavt (:e block-datom) :block/refs)
+                                :let [ref-name (page-name (:v ref-datom))]
+                                :when (contains? page-names ref-name)]
+                            [page ref-name])
+                ;; Same as get-pages-that-mentioned-page: pages that have blocks
+                ;; referencing `page` (or its aliases)
+                mention-edges (for [alias-id alias-ids
+                                    ref-datom (d/datoms db :avet :block/refs alias-id)
+                                    :let [mentioned-page (:v (first (d/datoms db :eavt (:e ref-datom) :block/page)))
+                                          mentioned-name (some-> mentioned-page page-name)]
+                                    :when (and (contains? page-names mentioned-name)
+                                               (or include-journals
+                                                   (false? (:v (first (d/datoms db :eavt mentioned-page :block/journal?))))))]
+                                [mentioned-name page])]
+            (as-> acc acc
+              (reduce conj! acc ref-edges)
+              (reduce conj! acc mention-edges))))
+        (transient #{})
+        page-names)))))
 
 (defn get-page-referenced-blocks-full
   ([page]
