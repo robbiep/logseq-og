@@ -169,15 +169,13 @@
 (defn get-page-alias
   [repo page-name]
   (when-let [db (and repo (conn/get-db repo))]
-    (some->> (d/q '[:find ?alias
-                    :in $ ?page-name
-                    :where
-                    [?page :block/name ?page-name]
-                    [?page :block/alias ?alias]]
-                  db
-                  (util/page-name-sanity-lc page-name))
-             db-utils/seq-flatten
-             distinct)))
+    ;; One :avet lookup on the unique :block/name. The equivalent Datalog query
+    ;; scanned every :block/name datom, and this runs once per neighbor page in
+    ;; `get-pages-that-mentioned-page` / `get-page-referenced-pages`.
+    (->> (when-let [page-id (d/entid db [:block/name (util/page-name-sanity-lc page-name)])]
+           (d/datoms db :eavt page-id :block/alias))
+         (map :v)
+         distinct)))
 
 (defn get-alias-source-page
   "return the source page (page-name) of an alias"
@@ -518,7 +516,13 @@ independent of format as format specific heading characters are stripped"
   ([block-id]
    (has-children? (conn/get-db) block-id))
   ([db block-id]
-   (some? (:block/_parent (db-utils/entity db [:block/uuid block-id])))))
+   ;; One :avet seek on :block/parent (a ref, so always indexed) instead of
+   ;; materializing every child entity via :block/_parent just to test emptiness.
+   ;; `db` may also be a repo string, as `db-utils/entity` accepted before.
+   (let [db (if (string? db) (conn/get-db db) db)]
+     (boolean
+      (when-let [eid (and db block-id (d/entid db [:block/uuid block-id]))]
+        (d/find-datom db :avet :block/parent eid))))))
 
 (defn- collapsed-and-has-children?
   [db block]
@@ -1062,17 +1066,15 @@ independent of format as format specific heading characters are stripped"
   [file-path]
   (when-let [repo (state/get-current-repo)]
     (when-let [db (conn/get-db repo)]
-      (some->
-       (d/q
-        '[:find ?page
-          :in $ ?path
-          :where
-          [?file :file/path ?path]
-          [?page :block/name]
-          [?page :block/file ?file]]
-        db file-path)
-       db-utils/seq-flatten
-       first))))
+      ;; Index lookups only: `:file/path` is unique and `:block/file` is a ref
+      ;; (both in :avet). A Datalog query would scan every `:file/path` and
+      ;; `:block/file` datom, as DataScript 1.5.3 doesn't push bound inputs
+      ;; into pattern lookups.
+      (when-let [file-id (and file-path (d/entid db [:file/path file-path]))]
+        (some (fn [datom]
+                (let [e (:e datom)]
+                  (when (d/find-datom db :eavt e :block/name) e)))
+              (d/datoms db :avet :block/file file-id))))))
 
 (defn get-page
   [page-name]
@@ -1124,28 +1126,48 @@ independent of format as format specific heading characters are stripped"
          (conn/get-db (state/get-current-repo))
          today)))
 
+(defn- journal-day-datoms-desc
+  "`:block/journal-day` datoms with value <= `today`, newest day first."
+  [db today]
+  (if (:db/index (get (d/schema db) :block/journal-day))
+    ;; rseek starts at [emax :block/journal-day today txmax], so `today` is
+    ;; included, and walks backwards into lower attrs, hence the take-while.
+    (->> (d/rseek-datoms db :avet :block/journal-day today)
+         (take-while #(= :block/journal-day (:a %))))
+    ;; Fallback for a db whose schema predates the index (schema v3); rseek
+    ;; would throw there. Still only touches journal pages, not every page.
+    (->> (d/datoms db :aevt :block/journal-day)
+         (filter #(<= (:v %) today))
+         (sort-by :v >))))
+
+(defn- get-latest-journals-from-db
+  "Up to `n` journal pages with `:block/journal-day` <= `today`, pulled with
+  `[*]`, newest first. Pulls only the returned pages."
+  [db today n]
+  (->> (journal-day-datoms-desc db today)
+       (keep (fn [datom]
+               (let [e (:e datom)]
+                 (when (and (true? (:v (d/find-datom db :eavt e :block/journal?)))
+                            (d/find-datom db :eavt e :block/name))
+                   e))))
+       (take n)
+       (mapv #(d/pull db '[*] %))))
+
 (defn get-latest-journals
   ([n]
    (get-latest-journals (state/get-current-repo) n))
   ([repo-url n]
    (when (conn/get-db repo-url)
-     (let [date (js/Date.)
-           _ (.setDate date (- (.getDate date) (dec n)))
-           today (db-util/date->int (js/Date.))]
-       (->>
-        (react/q repo-url [:frontend.db.react/journals] {:use-cache? false}
-                 '[:find [(pull ?page [*]) ...]
-                   :in $ ?today
-                   :where
-                   [?page :block/name ?page-name]
-                   [?page :block/journal? true]
-                   [?page :block/journal-day ?journal-day]
-                   [(<= ?journal-day ?today)]]
-                 today)
-        (react)
-        (sort-by :block/journal-day)
-        (reverse)
-        (take n))))))
+     (let [today (db-util/date->int (js/Date.))]
+       ;; `:use-cache? false` re-runs this on every call and re-registers the
+       ;; query-fn, so the cached entry always closes over the latest `n`.
+       (->
+        (react/q repo-url [:frontend.db.react/journals]
+                 {:use-cache? false
+                  :query-fn (fn [db _tx-report _result]
+                              (get-latest-journals-from-db db today n))}
+                 nil)
+        (react))))))
 
 ;; get pages that this page referenced
 (defn get-page-referenced-pages
@@ -1252,30 +1274,34 @@ independent of format as format specific heading characters are stripped"
               [page ref-page-name]))
        (remove-nested-namespaces-link)))))
 
+(defn- get-mentioned-page-names
+  "Set of `:block/name`s of pages owning a block that refs any eid in `page-ids`.
+  Walks `:avet :block/refs` per page id (refs are always indexed) instead of
+  scanning every `:block/refs` datom. Unless `include-journals`, only pages
+  with `:block/journal? false` are kept."
+  [db page-ids include-journals]
+  (into #{}
+        (comp (mapcat #(d/datoms db :avet :block/refs %))
+              (keep (fn [datom]
+                      (when-let [page-e (:v (d/find-datom db :eavt (:e datom) :block/page))]
+                        (when (or include-journals
+                                  (false? (:v (d/find-datom db :eavt page-e :block/journal?))))
+                          (:v (d/find-datom db :eavt page-e :block/name)))))))
+        page-ids))
+
 ;; get pages who mentioned this page
-;; TODO: use :block/_refs
 (defn get-pages-that-mentioned-page
   [repo page include-journals]
   (when (conn/get-db repo)
     (let [page-id (:db/id (db-utils/entity [:block/name (util/safe-page-name-sanity-lc page)]))
           pages (page-alias-set repo page)
-          query-base '[:find ?mentioned-page-name
-                       :in $ ?pages ?page-name
-                       :where
-                       [?block :block/refs ?p]
-                       [(contains? ?pages ?p)]
-                       [?block :block/page ?mentioned-page]
-                       [?mentioned-page :block/name ?mentioned-page-name]]
-          query  (if include-journals
-                   query-base
-                   (conj query-base '[?mentioned-page :block/journal? false]))
-
-          mentioned-pages (->> (react/q repo [:frontend.db.react/page<-pages page-id] {:use-cache? false}
-                                        query
-                                        pages
-                                        page)
-                               react
-                               db-utils/seq-flatten)]
+          mentioned-pages (when (seq pages)
+                            (->> (react/q repo [:frontend.db.react/page<-pages page-id]
+                                          {:use-cache? false
+                                           :query-fn (fn [db _tx-report _result]
+                                                       (get-mentioned-page-names db pages include-journals))}
+                                          nil)
+                                 react))]
       (mapv (fn [page] [page (get-page-alias repo page)]) mentioned-pages))))
 
 (defn get-pages-links-among

@@ -4,7 +4,9 @@
             [frontend.db :as db]
             [frontend.db.conn :as conn]
             [logseq.db.schema :as db-schema]
+            [frontend.state :as state]
             [frontend.test.helper :as test-helper :refer [load-test-files]]
+            [logseq.graph-parser.util.db :as db-util]
             [datascript.core :as d]
             [shadow.resource :as rc]
             [clojure.set :as set]
@@ -316,3 +318,167 @@ foo:: bar"}])
                      (model/get-pages-links-among repo pages true))
         "x -> y, y -> x (via alias x2), journal -> x")
     (is (= #{} (model/get-pages-links-among repo #{"missing"} true)))))
+;; T1-05: index-backed replacements for full-scan queries
+
+(defn- with-current-repo
+  [f]
+  (let [prev (state/get-current-repo)]
+    (state/set-current-repo! test-helper/test-db)
+    (try (f) (finally (state/set-current-repo! prev)))))
+
+(defn- days-from-today
+  [n]
+  (let [d (js/Date.)]
+    (.setDate d (+ (.getDate d) n))
+    d))
+
+(defn- journal-file
+  [^js d content]
+  (let [pad #(if (< % 10) (str "0" %) (str %))]
+    {:file/path (str "journals/" (.getFullYear d) "_" (pad (inc (.getMonth d))) "_" (pad (.getDate d)) ".md")
+     :file/content content}))
+
+(deftest get-latest-journals
+  (let [days (mapv days-from-today [-5 -1 0 1])
+        [five-days-ago yesterday today tomorrow] (mapv db-util/date->int days)]
+    (load-test-files (conj (mapv #(journal-file % "- entry") days)
+                           {:file/path "pages/not a journal.md"
+                            :file/content "- [[foo]]"}))
+    (is (= [today yesterday five-days-ago]
+           (map :block/journal-day (model/get-latest-journals test-helper/test-db 10)))
+        "Includes today, excludes tomorrow, newest first")
+    (is (= [today yesterday]
+           (map :block/journal-day (model/get-latest-journals test-helper/test-db 2)))
+        "Respects n")
+    (is (not-any? #(= tomorrow (:block/journal-day %))
+                  (model/get-latest-journals test-helper/test-db 10)))
+    (is (every? #(and (:block/journal? %) (:block/name %) (:block/uuid %) (:db/id %))
+                (model/get-latest-journals test-helper/test-db 10))
+        "Pulls whole journal pages with [*]")))
+
+(def ^:private journal-fixture-tx
+  [{:block/name "dec 30th, 2020" :block/journal? true :block/journal-day 20201230}
+   {:block/name "dec 31st, 2020" :block/journal? true :block/journal-day 20201231}
+   {:block/name "jan 1st, 2021" :block/journal? true :block/journal-day 20210101}
+   ;; Same day as `today` but not a journal page / not a page
+   {:block/name "not journal" :block/journal? false :block/journal-day 20201231}
+   {:block/journal? true :block/journal-day 20201231}
+   ;; Indexed attr that sorts just before :block/journal-day in :avet
+   {:block/name "task" :block/deadline 20201231}])
+
+(deftest get-latest-journals-from-db-boundaries
+  (doseq [[desc schema] [["indexed :block/journal-day" db-schema/schema]
+                         ["unindexed :block/journal-day (pre-v3 schema)"
+                          (assoc db-schema/schema :block/journal-day {})]]]
+    (let [db (d/db-with (d/empty-db schema) journal-fixture-tx)
+          latest (fn [today n]
+                   (map :block/name (#'model/get-latest-journals-from-db db today n)))]
+      (is (= ["dec 31st, 2020" "dec 30th, 2020"] (latest 20201231 10))
+          (str desc ": includes v == today, excludes later days and non-journal pages"))
+      (is (= ["dec 31st, 2020"] (latest 20201231 1)) (str desc ": respects n"))
+      (is (= ["jan 1st, 2021" "dec 31st, 2020" "dec 30th, 2020"] (latest 20210101 10))
+          (str desc ": newest first"))
+      (is (= [] (latest 20201229 10)) (str desc ": nothing before the first journal"))
+      (is (= [] (#'model/get-latest-journals-from-db (d/empty-db schema) 20201231 3))
+          (str desc ": empty db")))))
+
+(defn- legacy-mentioned-page-names
+  "The pre-T1-05 full-scan Datalog query, used as an oracle."
+  [page include-journals]
+  (let [query-base '[:find ?mentioned-page-name
+                     :in $ ?pages
+                     :where
+                     [?block :block/refs ?p]
+                     [(contains? ?pages ?p)]
+                     [?block :block/page ?mentioned-page]
+                     [?mentioned-page :block/name ?mentioned-page-name]]
+        query (if include-journals
+                query-base
+                (conj query-base '[?mentioned-page :block/journal? false]))]
+    (->> (d/q query (conn/get-db test-helper/test-db)
+              (model/page-alias-set test-helper/test-db page))
+         (map first)
+         set)))
+
+(deftest get-pages-that-mentioned-page-aliases-and-journals
+  (load-test-files [{:file/path "pages/aa.md"
+                     :file/content "alias:: ab"}
+                    {:file/path "pages/ref ab.md"
+                     :file/content "- link to [[ab]]"}
+                    {:file/path "pages/ref aa.md"
+                     :file/content "- link to [[aa]]"}
+                    {:file/path "pages/lonely.md"
+                     :file/content "- no links here"}
+                    {:file/path "journals/2020_08_15.md"
+                     :file/content "- journal link to [[aa]] and [[lonely other]]"}])
+  (let [mentioned (fn [page include-journals]
+                    (set (map first (model/get-pages-that-mentioned-page test-helper/test-db page include-journals))))]
+    (doseq [page ["aa" "ab" "ref ab" "lonely" "lonely other"]
+            include-journals [true false]]
+      (is (= (legacy-mentioned-page-names page include-journals)
+             (mentioned page include-journals))
+          (str "Same result as the legacy query for " page " / " include-journals)))
+
+    (is (set/subset? #{"ref ab" "ref aa" "aug 15th, 2020"} (mentioned "aa" true))
+        "Mentions of the page and its alias, journals included")
+    (is (not (contains? (mentioned "aa" false) "aug 15th, 2020"))
+        "Journals excluded when include-journals is false")
+    (is (= (mentioned "aa" true) (mentioned "ab" true))
+        "A page and its alias share mentions")
+    (is (= #{"aug 15th, 2020"} (mentioned "lonely other" true)))
+    (is (= [] (model/get-pages-that-mentioned-page test-helper/test-db "lonely" true))
+        "Zero mentions")
+    (is (= [] (model/get-pages-that-mentioned-page test-helper/test-db "no such page" true))
+        "Nonexistent page")
+    (let [result (model/get-pages-that-mentioned-page test-helper/test-db "aa" true)]
+      (is (vector? result))
+      (is (every? (fn [[page alias :as pair]]
+                    (and (= 2 (count pair))
+                         (string? page)
+                         (= alias (model/get-page-alias test-helper/test-db page))))
+                  result)
+          "Return shape stays [[page-name page-alias-ids] ...]"))))
+
+(deftest get-file-page-id
+  (load-test-files [{:file/path "pages/foo.md"
+                     :file/content "- foo"}
+                    {:file/path "pages/bar.md"
+                     :file/content "- bar"}])
+  (with-current-repo
+    (fn []
+      (is (= (:db/id (db/entity [:block/name "foo"]))
+             (model/get-file-page-id "pages/foo.md")))
+      (is (= (:db/id (db/entity [:block/name "bar"]))
+             (model/get-file-page-id "pages/bar.md")))
+      (is (nil? (model/get-file-page-id "pages/missing.md")))
+      (is (nil? (model/get-file-page-id nil))))))
+
+(deftest has-children?
+  (load-test-files [{:file/path "pages/page1.md"
+                     :file/content "- parent\n  - child\n- leaf"}])
+  (let [db (conn/get-db test-helper/test-db)
+        uuid-of (fn [content]
+                  (:block/uuid (d/entity db (d/q '[:find ?b . :in $ ?c :where [?b :block/content ?c]] db content))))]
+    (is (true? (model/has-children? db (uuid-of "parent"))))
+    (is (true? (model/has-children? test-helper/test-db (uuid-of "parent")))
+        "Accepts a repo string")
+    (is (true? (model/has-children? db (:block/uuid (d/entity db [:block/name "page1"]))))
+        "A page with blocks has children")
+    (is (false? (model/has-children? db (uuid-of "child"))))
+    (is (false? (model/has-children? db (uuid-of "leaf"))))
+    (is (false? (model/has-children? db (random-uuid))) "Nonexistent uuid")
+    (is (false? (model/has-children? db nil)) "nil uuid")))
+
+(deftest get-page-alias
+  (load-test-files [{:file/path "pages/aa.md"
+                     :file/content "alias:: ab, ac"}
+                    {:file/path "pages/plain.md"
+                     :file/content "- no alias"}])
+  (let [db (conn/get-db test-helper/test-db)
+        id (fn [page-name] (:db/id (d/entity db [:block/name page-name])))]
+    (is (= #{(id "ab") (id "ac")} (set (model/get-page-alias test-helper/test-db "aa"))))
+    (is (= #{(id "ab") (id "ac")} (set (model/get-page-alias test-helper/test-db "AA")))
+        "Page name is sanitized")
+    (is (= () (model/get-page-alias test-helper/test-db "plain")))
+    (is (= () (model/get-page-alias test-helper/test-db "no such page")))
+    (is (nil? (model/get-page-alias nil "aa")))))
