@@ -1,0 +1,233 @@
+{
+  "commit": "cce4f51c9",
+  "suite": "all",
+  "runner": "node",
+  "branch": "logseq-og-fast",
+  "timestamp": "2026-12-02T21:24:47.311Z",
+  "metrics": {
+    "ingest/parse-and-transact": {
+      "unit": "ms",
+      "heapUsedMb": 273.49,
+      "peakHeapUsedMb": 586.62,
+      "pages": 5452,
+      "max": 30413.41,
+      "iterations": 1,
+      "files": 5001,
+      "pagesPerSec": 164.4,
+      "rssMb": 833.67,
+      "p50": 30413.41,
+      "p95": 30413.41,
+      "datoms": 615402
+    },
+    "persist/db->string": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 711.8,
+      "p95": 721.34,
+      "max": 721.34,
+      "heapUsedMb": 303.32,
+      "rssMb": 1567.92,
+      "bytes": 32915229
+    },
+    "persist/string->db": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 1891.73,
+      "p95": 1935.69,
+      "max": 1935.69,
+      "heapUsedMb": 295.48,
+      "rssMb": 1952.3
+    },
+    "query/dsl-page-ref-hub": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 29.1,
+      "p95": 31.2,
+      "max": 31.2,
+      "heapUsedMb": 268.57,
+      "rssMb": 1921.69,
+      "resultCount": 965
+    },
+    "query/dsl-and-not": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 28.84,
+      "p95": 32.32,
+      "max": 32.32,
+      "heapUsedMb": 268.64,
+      "rssMb": 1921.84,
+      "resultCount": 929
+    },
+    "query/dsl-between-7d": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 10.65,
+      "p95": 15.53,
+      "max": 15.53,
+      "heapUsedMb": 265.46,
+      "rssMb": 1921.84,
+      "resultCount": 84
+    },
+    "query/dsl-task-todo": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 20.6,
+      "p95": 24.06,
+      "max": 24.06,
+      "heapUsedMb": 267.66,
+      "rssMb": 1921.86,
+      "resultCount": 566
+    },
+    "query/dsl-page-tags": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 1.12,
+      "p95": 2.05,
+      "max": 2.05,
+      "heapUsedMb": 265.43,
+      "rssMb": 1921.86,
+      "resultCount": 9
+    },
+    "model/get-latest-journals": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 0.33,
+      "p95": 0.4,
+      "max": 0.4,
+      "heapUsedMb": 265.34,
+      "rssMb": 1927.23
+    },
+    "model/get-pages-that-mentioned-page": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 7.66,
+      "p95": 9.31,
+      "max": 9.31,
+      "heapUsedMb": 265.64,
+      "rssMb": 1927.25,
+      "resultCount": 388
+    },
+    "model/get-file-page-id": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 0.02,
+      "p95": 0.03,
+      "max": 0.03,
+      "heapUsedMb": 265.49,
+      "rssMb": 1927.25
+    },
+    "model/has-children": {
+      "unit": "ms",
+      "iterations": 15,
+      "p50": 10.02,
+      "p95": 11.11,
+      "max": 11.11,
+      "heapUsedMb": 265.8,
+      "rssMb": 1927.25,
+      "callsPerIteration": 1000
+    },
+    "graph/get-pages-relation": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 177.33,
+      "p95": 214.12,
+      "max": 214.12,
+      "heapUsedMb": 255.65,
+      "rssMb": 1920.09,
+      "resultCount": 33809
+    },
+    "graph/build-page-graph": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 86.61,
+      "p95": 99.81,
+      "max": 99.81,
+      "heapUsedMb": 255.9,
+      "rssMb": 1920.55,
+      "nodes": 397
+    },
+    "diffs/compute-diffs": {
+      "deleted": 5,
+      "unit": "ms",
+      "added": 5,
+      "heapUsedMb": 256.12,
+      "modified": 10,
+      "max": 28.55,
+      "iterations": 5,
+      "files": 5001,
+      "rssMb": 1920.66,
+      "p50": 23.08,
+      "p95": 28.55
+    },
+    "react/refresh": {
+      "unit": "ms",
+      "iterations": 50,
+      "p50": 1.04,
+      "p95": 2.59,
+      "max": 2.89,
+      "heapUsedMb": 257.89,
+      "rssMb": 1920.78,
+      "registeredQueries": 50
+    },
+    "react/unchanged-watch-fires": {
+      "unit": "count",
+      "value": 0
+    },
+    "react/watch-fires": {
+      "unit": "count",
+      "value": 0
+    },
+    "react-custom/content-edit-unrelated": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 104.01,
+      "p95": 110.57,
+      "max": 110.6,
+      "heapUsedMb": 266.53,
+      "rssMb": 1921.45,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/content-edit-unrelated-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/content-edit-displayed": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 92.78,
+      "p95": 125,
+      "max": 128.83,
+      "heapUsedMb": 263.28,
+      "rssMb": 1921.28,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/content-edit-displayed-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/marker-edit": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 88.21,
+      "p95": 114.16,
+      "max": 125.2,
+      "heapUsedMb": 264.33,
+      "rssMb": 1921.73,
+      "registeredCustomQueries": 6
+    },
+    "react-custom/marker-edit-executions": {
+      "unit": "count",
+      "value": 180
+    },
+    "react-custom/query-state-after-navigation": {
+      "unit": "count",
+      "value": 500,
+      "pagesVisited": 500,
+      "heapUsedMb": 263.24,
+      "rssMb": 1921.91
+    }
+  },
+  "profile": "5k",
+  "nodeVersion": "v24.11.1",
+  "schemaVersion": 1
+}
