@@ -320,6 +320,9 @@
 (defmethod handle :search-pages [_window [_ repo q opts]]
   (search/search-pages repo q opts))
 
+(defmethod handle :search-unlinked-candidates [_window [_ repo terms exclude-page-id limit]]
+  (search/search-unlinked-candidates repo terms exclude-page-id limit))
+
 (defmethod handle :rebuild-indice [_window [_ repo block-data page-data]]
   (search/truncate-blocks-table! repo)
   ;; unneeded serialization

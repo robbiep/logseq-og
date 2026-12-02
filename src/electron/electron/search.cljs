@@ -3,6 +3,7 @@
   (:require ["path" :as node-path]
             ["fs-extra" :as fs]
             ["better-sqlite3" :as sqlite3]
+            ["/electron/search_unlinked" :as search-unlinked]
             [clojure.string :as string]
             ["electron" :refer [app]]
             [electron.logger :as logger]
@@ -351,6 +352,26 @@
          (distinct-by :id)
          (take limit)
          (vec))))))
+
+;; T2-07: FTS5 candidates for a page's "Unlinked References". The query planning,
+;; FTS5 escaping and fallback rules live in search_unlinked.js so they can be unit
+;; tested without Electron. The renderer re-verifies every candidate with the exact
+;; regex used by the full scan, so this only has to return a superset.
+(defn search-unlinked-candidates
+  "Returns `{:eids [...]}` (candidate block :db/ids, ascending) or
+  `{:fallback? true :reason \"...\"}` when the renderer must do a full scan."
+  [repo terms exclude-page-id limit]
+  (let [^js result (search-unlinked/searchUnlinkedCandidates
+                    (get-db repo)
+                    (clj->js (vec terms))
+                    exclude-page-id
+                    (or limit search-unlinked/UNLINKED_CANDIDATE_LIMIT))]
+    (if (.-fallback result)
+      (do
+        (when-let [error (.-error result)]
+          (logger/error "Search unlinked candidates failed: " error))
+        {:fallback? true :reason (.-reason result)})
+      {:eids (vec (.-eids result))})))
 
 (defn truncate-blocks-table!
   [repo]
