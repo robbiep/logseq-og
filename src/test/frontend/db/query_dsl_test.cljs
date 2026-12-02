@@ -1,6 +1,8 @@
 (ns frontend.db.query-dsl-test
   (:require [cljs.test :refer [are deftest testing use-fixtures is]]
             [clojure.string :as str]
+            [datascript.core :as d]
+            [logseq.db.rules :as rules]
             [logseq.graph-parser.util.page-ref :as page-ref]
             [frontend.db :as db]
             [frontend.util :as util]
@@ -485,11 +487,12 @@ tags: [[other]]
   - [[Child page]]
 - p2 [[Parent page]]
   - Non linked content"}])
-  (is (= ["Non linked content"
-          "p2 [[Parent page]]"
-          "p1 [[Parent page]]"]
-         (map :block/content
-              (dsl-query "(and [[Parent page]] (not [[Child page]]))")))))
+  ;; Datalog result order is unspecified, so compare as sets
+  (is (= #{"Non linked content"
+           "p2 [[Parent page]]"
+           "p1 [[Parent page]]"}
+         (set (map :block/content
+                   (dsl-query "(and [[Parent page]] (not [[Child page]]))"))))))
 
 (deftest between-queries
   (load-test-files [{:file/path "journals/2020_12_26.md"
@@ -515,6 +518,169 @@ created-at:: 1608968448116
        ;; "(and (task now later done) (between created-at [[Dec 26th, 2020]] tomorrow))"
        ;; 3
        ))
+
+;; Rule clause ordering
+;; ====================
+
+(def ^:private pre-reorder-dsl-rules
+  "query-dsl rules as they were written before their :where clauses were
+  reordered to put selective lookups first. Used as an oracle to assert the
+  reordered rules in logseq.db.rules return identical results."
+  {:page-ref '[(page-ref ?b ?page-name)
+               [?b :block/path-refs ?br]
+               [?br :block/name ?page-name]]
+   :page '[(page ?b ?page-name)
+           [?b :block/page ?bp]
+           [?bp :block/name ?page-name]]
+   :namespace '[(namespace ?p ?namespace)
+                [?p :block/namespace ?parent]
+                [?parent :block/name ?namespace]]
+   :between '[(between ?b ?start ?end)
+              [?b :block/page ?p]
+              [?p :block/journal? true]
+              [?p :block/journal-day ?d]
+              [(>= ?d ?start)]
+              [(<= ?d ?end)]]
+   :page-tags '[(page-tags ?p ?tags)
+                [?p :block/tags ?t]
+                [?t :block/name ?tag]
+                [(contains? ?tags ?tag)]]})
+
+(def ^:private reordered-rule-files
+  [{:file/path "pages/page1.md"
+    :file/content "tags:: page-tag-1, page-tag-2
+- TODO b1 [[page a]]
+- b2 [[page b]]
+  - b2 child"}
+   {:file/path "pages/page2.md"
+    :file/content "tags:: page-tag-2, page-tag-3
+- DONE b3 [[page a]]"}
+   {:file/path "pages/page3.md"
+    :file/content "tags:: other
+- b4"}
+   {:file/path "pages/ns1.child1.md"
+    :file/content "- ns1 child1"}
+   {:file/path "pages/ns1.child2.md"
+    :file/content "- ns1 child2"}
+   {:file/path "pages/ns2.child1.md"
+    :file/content "- ns2 child1"}
+   {:file/path "journals/2020_12_26.md"
+    :file/content "- TODO j1 [[page a]]
+- j2"}
+   {:file/path "journals/2020_12_28.md"
+    :file/content "- j3 [[page b]]"}])
+
+(defn- query-with-rules
+  "Runs `where` against the test db with the given rule definitions and returns
+  the set of matching entity ids"
+  [rule-defs where]
+  (->> (d/q {:find '[?e]
+             :in '[$ %]
+             :where where}
+            (db/get-db test-helper/test-db)
+            (vec (vals rule-defs)))
+       (map first)
+       set))
+
+(deftest reordered-rules-select-before-scanning
+  (testing "Each reordered rule starts with a selective lookup instead of a broad scan"
+    (are [rule first-clause] (= first-clause (second (get rules/query-dsl-rules rule)))
+      :page-ref '[?br :block/name ?page-name]
+      :page '[?bp :block/name ?page-name]
+      :namespace '[?parent :block/name ?namespace]
+      :between '[?p :block/journal-day ?d]
+      :page-tags '[(identity ?tags) [?tag ...]])))
+
+(deftest reordered-rules-match-original-rules
+  (load-test-files reordered-rule-files)
+  (let [new-rules (select-keys rules/query-dsl-rules (keys pre-reorder-dsl-rules))]
+    (doseq [[desc where expect-results?]
+            [["page-ref" '[(page-ref ?e "page a")] true]
+             ["page-ref includes path-refs of children" '[(page-ref ?e "page b")] true]
+             ["page-ref with nonexistent page" '[(page-ref ?e "nonexistent")] false]
+             ["page-ref joined with an already bound ?b"
+              '[[?e :block/marker "TODO"] (page-ref ?e "page a")] true]
+             ["page" '[(page ?e "page1")] true]
+             ["page with nonexistent page" '[(page ?e "nope")] false]
+             ["namespace" '[(namespace ?e "ns1")] true]
+             ["namespace with nonexistent namespace" '[(namespace ?e "blarg")] false]
+             ["between" '[(between ?e 20201226 20201227)] true]
+             ["between spanning multiple journals" '[(between ?e 20201201 20201231)] true]
+             ["between with no journals in range" '[(between ?e 20210101 20211231)] false]
+             ["between joined with page-ref"
+              '[(page-ref ?e "page b") (between ?e 20201227 20201229)] true]
+             ["page-tags with one tag" '[(page-tags ?e #{"page-tag-1"})] true]
+             ["page-tags with multiple tags" '[(page-tags ?e #{"page-tag-1" "page-tag-3"})] true]
+             ["page-tags with existing and nonexistent tags"
+              '[(page-tags ?e #{"page-tag-1" "nonexistent"})] true]
+             ["page-tags with only nonexistent tags" '[(page-tags ?e #{"nonexistent"})] false]
+             ["page-tags with empty tags" '[(page-tags ?e #{})] false]]]
+      (testing desc
+        (let [expected (query-with-rules pre-reorder-dsl-rules where)
+              actual (query-with-rules new-rules where)]
+          (is (= expected actual))
+          (is (= expect-results? (boolean (seq actual)))))))))
+
+(deftest reordered-rules-dsl-queries
+  (load-test-files reordered-rule-files)
+  (are [x y] (= (set y) (set (map :block/content (dsl-query x))))
+    "(and (task TODO) [[page a]])"
+    ["TODO b1 [[page a]]" "TODO j1 [[page a]]"]
+
+    "[[page b]]"
+    ["b2 [[page b]]" "b2 child" "j3 [[page b]]"]
+
+    "(and [[page a]] (between [[Dec 25th, 2020]] [[Dec 27th, 2020]]))"
+    ["TODO j1 [[page a]]"]
+
+    "(between [[Dec 26th, 2020]] [[Dec 26th, 2020]])"
+    ["TODO j1 [[page a]]" "j2"]
+
+    "(between [[Jan 1st, 2021]] [[Jan 2nd, 2021]])"
+    []
+
+    "(and (page page1) [[page b]])"
+    ["b2 [[page b]]" "b2 child"])
+
+  (are [x y] (= (set y) (set (map :block/name (dsl-query x))))
+    "(page-tags page-tag-1 page-tag-3)"
+    ["page1" "page2"]
+
+    "(page-tags page-tag-1 nonexistent)"
+    ["page1"]
+
+    "(page-tags nonexistent)"
+    []
+
+    "(namespace ns1)"
+    ["ns1/child1" "ns1/child2"]
+
+    "(and (namespace ns1) (page-tags page-tag-1))"
+    []))
+
+(deftest reordered-rules-query-performance
+  (let [journal-files (for [day (range 1 29)]
+                        {:file/path (str "journals/2020_02_" (when (< day 10) "0") day ".md")
+                         :file/content (str "- TODO journal " day " [[hub]]\n- journal note " day)})
+        page-files (for [idx (range 200)]
+                     {:file/path (str "pages/perf." idx ".md")
+                      :file/content (str "tags:: perf-tag-" (mod idx 5) "\n"
+                                         (str/join "\n" (for [b (range 5)]
+                                                          (str "- block " idx "-" b
+                                                               (when (zero? (mod b 2)) " [[hub]]")))))})
+        _ (load-test-files (concat journal-files page-files))]
+    (doseq [[query expected-count]
+            [["[[hub]]" (+ 28 (* 200 3))]
+             ;; 5 blocks plus the tags:: property block
+             ["(page \"perf/7\")" 6]
+             ["(namespace perf)" 200]
+             ["(between [[Feb 3rd, 2020]] [[Feb 9th, 2020]])" (* 7 2)]
+             ["(page-tags perf-tag-1 perf-tag-2)" 80]]]
+      (let [{:keys [result time]} (util/with-time (dsl-query query))]
+        (is (= expected-count (count result)) query)
+        ;; Specific number isn't as important as ensuring the query doesn't
+        ;; take orders of magnitude longer
+        (is (> 250.0 time) (str query " perf is reasonable"))))))
 
 (deftest custom-query-test
   (load-test-files [{:file/path "pages/page1.md"
