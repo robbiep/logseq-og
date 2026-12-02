@@ -15,9 +15,11 @@
             ["fs" :as fs-node]
             ["os" :as os]
             ["path" :as node-path]
+            [cljs-time.format :as tf]
             [clojure.string :as string]
             [datascript.core :as d]
             [frontend.config :as config]
+            [frontend.date :as date]
             [frontend.db :as db]
             [frontend.db.conn :as conn]
             [frontend.db.model :as model]
@@ -38,15 +40,21 @@
 (def repo (str config/local-db-prefix "bench"))
 
 (def profiles #{"1k" "5k" "10k" "50k" "100k" "adversarial"})
-(def suites ["ingest" "persist" "queries" "graph" "diffs" "react"])
+;; "properties" stays last: it transacts synthetic template blocks into the db
+(def suites ["ingest" "persist" "queries" "graph" "diffs" "react" "react-custom" "properties"])
 (def suite-choices (set (conj suites "all")))
 (def graph-extensions #{"md" "markdown" "org" "edn" "css"})
 
 ;; react suite sizing (fixed by the story so results stay comparable)
 (def react-query-count 50)
 (def react-tx-count 50)
+;; react-custom suite sizing
+(def react-custom-tx-count 30)
+(def react-custom-nav-pages 500)
 ;; has-children benchmark: calls per iteration
 (def has-children-calls 1000)
+;; properties suite sizing: synthetic template blocks (fixtures have none)
+(def property-template-count 20)
 
 ;; =============================================================================
 ;; CLI
@@ -66,7 +74,7 @@
     "  --warmup <n>                  Warmup iterations (default 3)"
     "  --budget-ms <n>               Per-benchmark time budget; stops sampling early once"
     "                                exceeded, reporting the real :iterations (default 20000)"
-    "  --suite <all|queries|react|diffs|graph|ingest|persist>  (default all)"
+    "  --suite <all|queries|react|react-custom|diffs|graph|ingest|persist|properties>  (default all)"
     "  -h, --help"]))
 
 (defn- parse-int
@@ -332,6 +340,23 @@
             m (measure opts #(reset! *n (count (model/get-pages-that-mentioned-page repo hub false))))]
         (add-metric! "model/get-pages-that-mentioned-page" (assoc m :resultCount @*n))))
 
+    ;; T2-07 impact metric. Expanding "Unlinked References" on the hub page: the
+    ;; baseline scans every :block/content datom with regex + remove-logbook.
+    ;; The headless runner has no Electron search index, so this always measures
+    ;; the full-scan path (what web/mobile and the FTS5 fallback run); the
+    ;; Electron FTS5 path is measured by electron/expand-unlinked-references.
+    (when hub
+      (let [*n (atom nil)
+            m (measure (heavy opts)
+                       (fn []
+                         (react/clear-query-state!)
+                         (reset! *n (->> (model/get-page-unlinked-references hub)
+                                         (map (comp count second))
+                                         (apply +)))))]
+        (add-metric! "model/get-page-unlinked-references"
+                     (assoc m :resultCount @*n
+                            :contentDatoms (count (d/datoms (conn/get-db repo) :aevt :block/content))))))
+
     (when file-path
       (add-metric! "model/get-file-page-id"
                    (measure opts #(model/get-file-page-id file-path))))
@@ -466,6 +491,231 @@
         (add-metric! "react/watch-fires" (count-metric @*fires))))
     (react/clear-query-state!)))
 
+;; -----------------------------------------------------------------------------
+;; react-custom: refresh cost of :custom (advanced/DSL) queries per edit
+;; -----------------------------------------------------------------------------
+
+(defn- scheduled-journal-title
+  "Journal title for the median scheduled/deadline day in the graph, so the
+  scheduled-and-deadlines query has results regardless of wall-clock date."
+  [current-db]
+  (let [days (->> (concat (d/datoms current-db :aevt :block/scheduled)
+                          (d/datoms current-db :aevt :block/deadline))
+                  (keep :v)
+                  (filter number?)
+                  sort
+                  vec)]
+    (when (seq days)
+      (date/journal-name (tf/parse (tf/formatter "yyyyMMdd")
+                                   (str (nth days (quot (count days) 2))))))))
+
+(defn- register-custom-queries!
+  "Registers the advanced queries a typical journal/page view shows."
+  [{:keys [hub tag]} current-db]
+  (doseq [q (cond-> ["(task TODO DOING)"
+                     "(between -7d today)"
+                     "(and (task TODO) (priority A))"]
+              hub (conj (str "[[" hub "]]"))
+              tag (conj (str "(page-tags " tag ")")))]
+    (query-dsl/query repo q))
+
+  (when-let [title (scheduled-journal-title current-db)]
+    (model/get-date-scheduled-or-deadlines title)))
+
+(defn- custom-query-keys
+  []
+  (filter #(= :custom (second %)) (keys @react/query-state)))
+
+(defn- instrument-executions!
+  "Wraps each registered :custom query's transform-fn to count re-executions
+  done by react/refresh!. Works across react.cljs versions because every
+  execute path applies the cached :transform-fn."
+  [*executions]
+  (swap! react/query-state
+         (fn [m]
+           (reduce (fn [m k]
+                     (update-in m [k :transform-fn]
+                                (fn [f]
+                                  (let [f (or f identity)]
+                                    (fn [r] (swap! *executions inc) (f r))))))
+                   m
+                   (custom-query-keys)))))
+
+(defn- displayed-eids
+  []
+  (into #{}
+        (comp (map #(some-> (get-in @react/query-state [% :result]) deref))
+              (mapcat #(tree-seq coll? seq %))
+              (keep #(when (map? %) (:db/id %))))
+        (custom-query-keys)))
+
+(defn- measure-custom-refresh!
+  "Runs react-custom-tx-count txs built by (tx-data-fn i) through
+  react/refresh!, executing :custom queries inline (as when editing inside a
+  query). Records ms per refresh and total query re-executions."
+  [metric-name {:keys [warmup]} tx-data-fn *executions]
+  (let [conn (conn/get-db repo false)
+        tx! (fn [i]
+              (let [tx-report (d/transact! conn (tx-data-fn i) {:bench? true})
+                    t0 (now)]
+                (react/refresh! repo tx-report)
+                (- (now) t0)))]
+    (with-redefs [state/edit-in-query-or-refs-component (constantly {:custom-query? true})]
+      (dotimes [i warmup] (tx! i))
+      (reset! *executions 0)
+      (let [samples (mapv #(tx! (+ warmup %)) (range react-custom-tx-count))]
+        (add-metric! (str "react-custom/" metric-name)
+                     (merge {:unit "ms" :iterations react-custom-tx-count}
+                            (summarize samples)
+                            (memory)
+                            {:registeredCustomQueries (count (custom-query-keys))}))
+        (add-metric! (str "react-custom/" metric-name "-executions")
+                     (count-metric @*executions))))))
+
+(defn- run-react-custom-refresh!
+  [opts target]
+  (react/clear-query-state!)
+  (let [current-db (conn/get-db repo)
+        _ (register-custom-queries! target current-db)
+        *executions (atom 0)
+        _ (instrument-executions! *executions)
+        shown (displayed-eids)
+        ;; Plain blocks: no task/schedule/refs and not displayed by any query
+        plain (->> (d/datoms current-db :aevt :block/content)
+                   (map :e)
+                   (remove shown)
+                   (map #(d/entity current-db %))
+                   (remove #(or (:block/marker %) (:block/scheduled %) (:block/deadline %)
+                                (seq (:block/refs %)) (:block/name %)))
+                   (take react-custom-tx-count)
+                   vec)
+        ;; TODO blocks shown by the task query (displayed + marker-filtered)
+        todos (->> (d/datoms current-db :avet :block/marker "TODO")
+                   (map :e)
+                   (filter shown)
+                   (take react-custom-tx-count)
+                   (map #(d/entity current-db %))
+                   vec)
+        content-edit (fn [blocks]
+                       (fn [i]
+                         (let [b (nth blocks (mod i (count blocks)))]
+                           [[:db/add (:db/id b) :block/content
+                             (str (:block/content (d/entity (conn/get-db repo) (:db/id b))) " e" i)]])))]
+    (when (seq plain)
+      (measure-custom-refresh! "content-edit-unrelated" opts (content-edit plain) *executions))
+    (when (seq todos)
+      (measure-custom-refresh! "content-edit-displayed" opts (content-edit todos) *executions)
+      ;; Toggle TODO <-> DOING: both stay in (task TODO DOING), membership of
+      ;; (and (task TODO) ...) changes
+      (measure-custom-refresh! "marker-edit" opts
+                               (fn [i]
+                                 (let [b (nth todos (mod (quot i 2) (count todos)))]
+                                   [[:db/add (:db/id b) :block/marker (if (even? i) "DOING" "TODO")]]))
+                               *executions)))
+  (react/clear-query-state!))
+
+(defn- run-react-custom-navigation!
+  "Simulates visiting many pages without unmounting via query-components:
+  each visit registers a linked-references query. Reports how large
+  query-state grows."
+  [_opts _target]
+  (react/clear-query-state!)
+  (let [current-db (conn/get-db repo)
+        pages (->> (d/datoms current-db :aevt :block/file)
+                   (map #(:block/name (d/entity current-db (:e %))))
+                   (remove nil?)
+                   (take react-custom-nav-pages)
+                   vec)]
+    (doseq [page pages]
+      (model/get-page-referenced-blocks repo page nil))
+    (add-metric! "react-custom/query-state-after-navigation"
+                 (merge (count-metric (count @react/query-state))
+                        {:pagesVisited (count pages)}
+                        (memory))))
+  (react/clear-query-state!))
+
+(defn- run-react-custom!
+  [opts target]
+  (run-react-custom-refresh! opts target)
+  (run-react-custom-navigation! opts target))
+
+;; -----------------------------------------------------------------------------
+;; properties: property-key / property-value / template autocomplete lookups
+;; -----------------------------------------------------------------------------
+
+(defn- add-bench-templates!
+  "Fixtures contain no `template::` blocks, so add a few (one per page) to give
+  the template lookups something to return. Mutates the db: this suite runs last."
+  [current-db]
+  (let [pages (->> (d/datoms current-db :aevt :block/file)
+                   (map :e)
+                   (take property-template-count))]
+    (d/transact! (conn/get-db repo false)
+                 (map-indexed
+                  (fn [i page]
+                    (let [t (str "bench-template-" i)]
+                      {:block/uuid (random-uuid)
+                       :block/page page
+                       :block/parent page
+                       :block/left page
+                       :block/format :markdown
+                       :block/content (str "template:: " t "\nstatus:: active")
+                       :block/properties {:template t :status "active"}
+                       :block/properties-text-values {:template t :status "active"}}))
+                  pages)
+                 {:bench? true})
+    (str "bench-template-" (quot (count pages) 2))))
+
+(defn- run-properties!
+  "Times the lookups behind property/template autocomplete and the Query
+  Builder (model/get-all-properties, get-property-values, get-all-templates,
+  get-template-by-name). Implementation-agnostic: valid for the full-scan
+  Datalog versions and for cached/indexed ones (T2-03)."
+  [opts _target]
+  (let [template-name (add-bench-templates! (conn/get-db repo))
+        c (conn/get-db repo false)
+        lookups [["properties/get-all-properties" #(model/get-all-properties)]
+                 ["properties/get-property-values" #(model/get-property-values :status)]
+                 ["properties/get-all-templates" #(model/get-all-templates)]
+                 ["properties/get-template-by-name"
+                  #(some-> (model/get-template-by-name template-name) vector)]]]
+    ;; Cold: first call after the conn's db is swapped without a tx (as on
+    ;; graph restore), so any lazily-built cache is rebuilt inside the timing.
+    (let [*n (atom nil)
+          m (measure (heavy opts) (fn []
+                                    (conn/reset-conn! c @c)
+                                    (reset! *n (count (model/get-all-properties)))))]
+      (add-metric! "properties/get-all-properties-cold" (assoc m :resultCount @*n)))
+    ;; Warm: repeated keystrokes with no edits in between
+    (doseq [[metric-name f] lookups]
+      (let [*n (atom nil)
+            m (measure opts #(reset! *n (count (f))))]
+        (add-metric! metric-name (assoc m :resultCount @*n))))
+    ;; Edit then lookup: one property edit (as when typing a value) followed by
+    ;; value autocomplete, i.e. tx cost + any cache maintenance + lookup
+    (let [blocks (->> (d/datoms (conn/get-db repo) :aevt :block/properties)
+                      (filter #(contains? (:v %) :rating))
+                      (map :e)
+                      (take 50)
+                      vec)
+          *i (atom 0)
+          *n (atom nil)]
+      (when (seq blocks)
+        (let [m (measure opts
+                         (fn []
+                           (let [i (swap! *i inc)
+                                 eid (nth blocks (mod i (count blocks)))
+                                 props (:block/properties (d/entity @c eid))
+                                 text (:block/properties-text-values (d/entity @c eid))
+                                 v (str (inc (mod i 5)))]
+                             (d/transact! c [{:db/id eid
+                                              :block/properties (assoc props :rating v)
+                                              :block/properties-text-values (assoc text :rating v)}]
+                                          {:bench? true})
+                             (reset! *n (count (model/get-property-values :rating))))))]
+          (add-metric! "properties/edit-then-get-property-values"
+                       (assoc m :resultCount @*n)))))))
+
 ;; =============================================================================
 ;; Output
 ;; =============================================================================
@@ -560,7 +810,9 @@
         "queries" (run-queries! opts target)
         "graph" (run-graph! opts target)
         "diffs" (run-diffs! opts files)
-        "react" (run-react! opts target)))
+        "react" (run-react! opts target)
+        "react-custom" (run-react-custom! opts target)
+        "properties" (run-properties! opts target)))
     (let [metrics @*metrics
           report (build-report {:profile profile :suite suite} metrics)]
       (print-summary! metrics)
