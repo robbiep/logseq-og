@@ -205,6 +205,119 @@ foo:: bar"}])
     (is (contains? public-values "true")
         "Property value that is not text is not modified")))
 
+(defn- legacy-remove-nested-namespaces-link
+  "remove-nested-namespaces-link before T1-06 (O(E^2)), kept for parity checks"
+  [pages-relations]
+  (distinct (mapcat
+             identity
+             (for [item (for [a-link-from (mapv first pages-relations)]
+                          [a-link-from (mapv second (filterv #(= a-link-from (first %)) pages-relations))])
+                   :let [list-to (get item 1)
+                         page (get item 0)
+                         namespaces-to-remove (#'model/get-unnecessary-namespaces-name list-to)
+                         list-to-without-nested-ns (filterv (fn [elem] (not (some #{elem} namespaces-to-remove))) list-to)]]
+               (seq (for [item-ok list-to-without-nested-ns]
+                      [page item-ok]))))))
+
+(deftest remove-nested-namespaces-link-test
+  (let [remove-nested #'model/remove-nested-namespaces-link
+        relations [["x" "a"]
+                   ["x" "a/b"]
+                   ["y" "a"]
+                   ["x" "a/b/c"]
+                   ["y" "a/b"]
+                   ["z" "a"]
+                   ["x" "a/b/c"]
+                   ["x" "other"]
+                   ["y" nil]
+                   ["z" "q/r"]]]
+    (is (= [["x" "a/b/c"] ["x" "other"] ["y" "a/b"] ["y" nil] ["z" "a"] ["z" "q/r"]]
+           (remove-nested relations))
+        "Linking to a/b/c suppresses a and a/b for the same source page only")
+    (is (= (legacy-remove-nested-namespaces-link relations)
+           (remove-nested relations))
+        "Same output (including order) as the legacy implementation")
+    (is (= [] (remove-nested [])))
+    (is (= [] (remove-nested nil))))
+
+  (let [remove-nested #'model/remove-nested-namespaces-link
+        ;; 10k edges over 1k source pages with nested namespace targets
+        relations (vec (for [i (range 10000)]
+                         (let [depth (inc (mod i 4))]
+                           [(str "page-" (mod i 1000))
+                            (->> (range depth) (map #(str "ns" (mod (+ i %) 7))) (interpose "/") (apply str))])))
+        ;; warm up once, then take the best of 3 runs
+        result (remove-nested relations)
+        elapsed (apply min (repeatedly 3 (fn []
+                                           (let [start (js/Date.now)]
+                                             (doall (remove-nested relations))
+                                             (- (js/Date.now) start)))))]
+    (is (= (set (legacy-remove-nested-namespaces-link (take 2000 relations)))
+           (set (remove-nested (take 2000 relations)))))
+    (is (seq result))
+    (println "remove-nested-namespaces-link on 10k edges:" elapsed "ms")
+    (is (< elapsed 100) (str "remove-nested-namespaces-link on 10k edges took " elapsed "ms"))))
+
+(deftest get-namespace-relations-for-pages-test
+  (load-test-files [{:file/path "pages/a.b.c.md"
+                     :file/content "foo"}
+                    {:file/path "pages/x.y.md"
+                     :file/content "bar"}])
+  (is (= #{["a/b" "a"] ["a/b/c" "a/b"]}
+         (model/get-namespace-relations-for-pages test-helper/test-db ["a/b" "missing" nil])))
+  (is (= #{["a/b" "a"]}
+         (model/get-namespace-relations-for-pages test-helper/test-db ["a"])))
+  (is (= (set (filter (fn [[child parent]] (or (= child "x/y") (= parent "x/y") (= child "a") (= parent "a")))
+                      (model/get-all-namespace-relation test-helper/test-db)))
+         (model/get-namespace-relations-for-pages test-helper/test-db ["x/y" "a"]))))
+
+(deftest page-alias-ids-matches-page-alias-set
+  (load-test-files [{:file/path "pages/a.md"
+                     :file/content "alias:: b, c\n\n- a"}
+                    {:file/path "pages/b.md"
+                     :file/content "alias:: d\n\n- b"}
+                    {:file/path "pages/e.md"
+                     :file/content "alias:: a\n\n- e"}
+                    {:file/path "pages/f.md"
+                     :file/content "alias:: e\n\n- f"}
+                    {:file/path "pages/g.md"
+                     :file/content "- no alias [[a]]"}])
+  (let [db (conn/get-db test-helper/test-db)
+        names (map :v (d/datoms db :avet :block/name))]
+    (is (seq names))
+    (doseq [page-name names]
+      (is (= (model/page-alias-set test-helper/test-db page-name)
+             (model/page-alias-ids db (:db/id (d/entity db [:block/name page-name]))))
+          (str "alias set mismatch for " page-name)))))
+
+(deftest get-pages-links-among-test
+  (load-test-files [{:file/path "pages/hub.md"
+                     :file/content "- [[x]] [[y]] [[z]]"}
+                    {:file/path "pages/x.md"
+                     :file/content "alias:: x2\n\n- x refs [[y]] and [[outside]]"}
+                    {:file/path "pages/y.md"
+                     :file/content "- y refs [[x2]]"}
+                    {:file/path "journals/2023_01_02.md"
+                     :file/content "- journal refs [[x]]"}])
+  (let [repo test-helper/test-db
+        pages #{"x" "y" "z" "jan 2nd, 2023"}
+        ;; What build-page-graph used to compute with 2 queries per page
+        legacy (fn [include-journals]
+                 (set (mapcat (fn [page]
+                                (concat
+                                 (for [p (map first (model/get-page-referenced-pages repo page))
+                                       :when (contains? pages p)]
+                                   [page p])
+                                 (for [p (map first (model/get-pages-that-mentioned-page repo page include-journals))
+                                       :when (contains? pages p)]
+                                   [p page])))
+                              pages)))]
+    (is (= (legacy true) (model/get-pages-links-among repo pages true)))
+    (is (= (legacy false) (model/get-pages-links-among repo pages false)))
+    (is (set/subset? #{["x" "y"] ["y" "x"] ["jan 2nd, 2023" "x"]}
+                     (model/get-pages-links-among repo pages true))
+        "x -> y, y -> x (via alias x2), journal -> x")
+    (is (= #{} (model/get-pages-links-among repo #{"missing"} true)))))
 ;; T1-05: index-backed replacements for full-scan queries
 
 (defn- with-current-repo
