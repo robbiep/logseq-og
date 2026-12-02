@@ -12,6 +12,22 @@
 
 (defonce conns (atom {}))
 
+(defonce ^{:doc "Derived, in-memory per-repo indexes (see `frontend.db.property-index`).
+  Keyed by `datascript-db` name; each value holds the `:conn` it was built for.
+  Lives here so conn lifecycle fns can invalidate it without a circular require."}
+  property-indexes (atom {}))
+
+(defn clear-property-index!
+  "Drop the derived property/template index for `db-name` (or for every entry
+  built on `conn` when given a conn)."
+  [{:keys [db-name conn]}]
+  (swap! property-indexes
+         (fn [m]
+           (cond
+             db-name (dissoc m db-name)
+             conn (into {} (remove (fn [[_ v]] (identical? conn (:conn v)))) m)
+             :else m))))
+
 (defn get-repo-path
   [url]
   (when url
@@ -67,10 +83,12 @@
          conn)))))
 
 (defn reset-conn! [conn db]
+  (clear-property-index! {:conn conn})
   (reset! conn db))
 
 (defn remove-conn!
   [repo]
+  (clear-property-index! {:db-name (datascript-db repo)})
   (swap! conns dissoc (datascript-db repo)))
 
 (defn start!
@@ -85,4 +103,5 @@
 
 (defn destroy-all!
   []
+  (reset! property-indexes {})
   (reset! conns {}))

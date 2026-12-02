@@ -8,6 +8,7 @@
             [datascript.core :as d]
             [frontend.date :as date]
             [frontend.db.conn :as conn]
+            [frontend.db.property-index :as property-index]
             [frontend.db.react :as react]
             [frontend.db.utils :as db-utils]
             [frontend.state :as state]
@@ -17,7 +18,6 @@
             [logseq.db.rules :as rules]
             [logseq.graph-parser.config :as gp-config]
             [logseq.graph-parser.text :as text]
-            [logseq.graph-parser.util.page-ref :as page-ref]
             [logseq.graph-parser.util.db :as db-util]
             [logseq.graph-parser.util :as gp-util]
             [cljs-time.core :as t]
@@ -1497,86 +1497,30 @@ independent of format as format specific heading characters are stripped"
   (:block/journal? (db-utils/entity [:block/name page-name])))
 
 (defn get-all-templates
+  "Returns {template-name -> eid}. Backed by `frontend.db.property-index`.
+  When several blocks share a template name the smallest eid wins (the
+  original query's choice was set-iteration dependent)."
   []
-  (let [pred (fn [_db properties]
-               (some? (:template properties)))]
-    (->> (d/q
-          '[:find ?b ?p
-            :in $ ?pred
-            :where
-            [?b :block/properties ?p]
-            [(?pred $ ?p)]]
-          (conn/get-db)
-          pred)
-         (map (fn [[e m]]
-                [(get m :template) e]))
-         (into {}))))
+  (->> (:templates (property-index/get-index))
+       (map (fn [[t eids]] [t (apply min eids)]))
+       (into {})))
 
 (defn get-all-properties
   []
-  (let [properties (d/q
-                    '[:find [?p ...]
-                      :where
-                      [_ :block/properties ?p]]
-                    (conn/get-db))
-        properties (remove (fn [m] (empty? m)) properties)]
-    (->> (map keys properties)
-         (apply concat)
-         distinct
-         sort)))
-
-(defn- property-value-for-refs-and-text
-  "Given a property value's refs and full text, determines the value to
-  autocomplete"
-  [[refs text]]
-  (if (or (not (coll? refs)) (= 1 (count refs)))
-    text
-    (map #(cond
-            (string/includes? text (page-ref/->page-ref %))
-            (page-ref/->page-ref %)
-            (string/includes? text (str "#" %))
-            (str "#" %)
-            :else
-            %)
-         refs)))
+  (sort (keys (:prop-counts (property-index/get-index)))))
 
 (defn get-property-values
   [property]
-  (let [pred (fn [_db properties text-properties]
-               [(get properties property)
-                (get text-properties property)])]
-    (->>
-     (d/q
-      '[:find ?property-val ?text-property-val
-        :in $ ?pred
-        :where
-        [?b :block/properties ?p]
-        [?b :block/properties-text-values ?p2]
-        [(?pred $ ?p ?p2) [?property-val ?text-property-val]]]
-      (conn/get-db)
-      pred)
-     (map property-value-for-refs-and-text)
-     (map (fn [x] (if (coll? x) x [x])))
-     (apply concat)
-     (map str)
-     (remove string/blank?)
-     (distinct)
-     (sort))))
+  (sort (keys (get-in (property-index/get-index) [:prop-values property]))))
 
 (defn get-template-by-name
   [name]
   (when (string? name)
-    (->> (d/q
-          '[:find [(pull ?b [*]) ...]
-            :in $ ?name
-            :where
-            [?b :block/properties ?p]
-            [(get ?p :template) ?t]
-            [(= ?t ?name)]]
-          (conn/get-db)
-          name)
-         (sort-by :block/name)
-         (first))))
+    (when-let [eids (seq (get-in (property-index/get-index) [:templates name]))]
+      (->> (sort eids)
+           (map #(d/pull (conn/get-db) '[*] %))
+           (sort-by :block/name)
+           (first)))))
 
 (defonce blocks-count-cache (atom nil))
 
