@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "timestamp": "2026-12-02T20:33:16.492Z",
+  "commit": "18ae01ac5",
+  "branch": "logseq-og-fast",
+  "runner": "electron",
+  "profile": "1k",
+  "nodeVersion": "v24.11.1",
+  "electronVersion": "43.4.1",
+  "appVersion": "1.0.1",
+  "platform": "darwin-arm64",
+  "graph": "/Users/robbieperlstein/.cache/logseq-og-bench/1k-v1-seed42",
+  "metrics": {
+    "electron/cold-index-to-interactive": {
+      "unit": "ms",
+      "iterations": 1,
+      "p50": 10038.26,
+      "p95": 10038.26,
+      "max": 10038.26,
+      "heapUsedMb": 216.8,
+      "rssMb": 753.2
+    },
+    "electron/warm-start-to-interactive": {
+      "unit": "ms",
+      "iterations": 1,
+      "p50": 1991.85,
+      "p95": 1991.85,
+      "max": 1991.85,
+      "heapUsedMb": 248.9,
+      "rssMb": 573.8,
+      "transitCached": true
+    },
+    "electron/open-hub-page": {
+      "unit": "ms",
+      "iterations": 5,
+      "p50": 60.86,
+      "p95": 75.84,
+      "max": 75.84,
+      "heapUsedMb": 287.5,
+      "rssMb": 667.6,
+      "page": "hub-0",
+      "firstMs": 75.8
+    },
+    "electron/keystroke-to-paint": {
+      "unit": "ms",
+      "iterations": 30,
+      "p50": 10.3,
+      "p95": 43.4,
+      "max": 53,
+      "heapUsedMb": 296,
+      "rssMb": 717.5,
+      "page": "hub-0"
+    },
+    "electron/renderer-memory": {
+      "unit": "MB",
+      "iterations": 5,
+      "p50": 145.7,
+      "p95": 145.8,
+      "max": 145.8,
+      "heapUsedMb": 145.7,
+      "rssMb": 509.3,
+      "jsHeapTotalMb": 153.3,
+      "domNodes": 3975,
+      "appRssMb": 911.4,
+      "heapLimitMb": 4192,
+      "heapHeadroomMb": 4046.2
+    }
+  }
+}
