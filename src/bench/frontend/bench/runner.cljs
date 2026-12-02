@@ -40,7 +40,8 @@
 (def repo (str config/local-db-prefix "bench"))
 
 (def profiles #{"1k" "5k" "10k" "50k" "100k" "adversarial"})
-(def suites ["ingest" "persist" "queries" "graph" "diffs" "react" "react-custom"])
+;; "properties" and "namespaces" stay last: they transact into the db
+(def suites ["ingest" "persist" "queries" "graph" "diffs" "react" "react-custom" "properties" "namespaces"])
 (def suite-choices (set (conj suites "all")))
 (def graph-extensions #{"md" "markdown" "org" "edn" "css"})
 
@@ -52,6 +53,10 @@
 (def react-custom-nav-pages 500)
 ;; has-children benchmark: calls per iteration
 (def has-children-calls 1000)
+;; properties suite sizing: synthetic template blocks (fixtures have none)
+(def property-template-count 20)
+;; namespaces suite sizing: route lookups per warm iteration
+(def namespace-route-lookups 100)
 
 ;; =============================================================================
 ;; CLI
@@ -71,7 +76,7 @@
     "  --warmup <n>                  Warmup iterations (default 3)"
     "  --budget-ms <n>               Per-benchmark time budget; stops sampling early once"
     "                                exceeded, reporting the real :iterations (default 20000)"
-    "  --suite <all|queries|react|react-custom|diffs|graph|ingest|persist>  (default all)"
+    "  --suite <all|queries|react|react-custom|diffs|graph|ingest|persist|properties|namespaces>  (default all)"
     "  -h, --help"]))
 
 (defn- parse-int
@@ -336,6 +341,23 @@
       (let [*n (atom nil)
             m (measure opts #(reset! *n (count (model/get-pages-that-mentioned-page repo hub false))))]
         (add-metric! "model/get-pages-that-mentioned-page" (assoc m :resultCount @*n))))
+
+    ;; T2-07 impact metric. Expanding "Unlinked References" on the hub page: the
+    ;; baseline scans every :block/content datom with regex + remove-logbook.
+    ;; The headless runner has no Electron search index, so this always measures
+    ;; the full-scan path (what web/mobile and the FTS5 fallback run); the
+    ;; Electron FTS5 path is measured by electron/expand-unlinked-references.
+    (when hub
+      (let [*n (atom nil)
+            m (measure (heavy opts)
+                       (fn []
+                         (react/clear-query-state!)
+                         (reset! *n (->> (model/get-page-unlinked-references hub)
+                                         (map (comp count second))
+                                         (apply +)))))]
+        (add-metric! "model/get-page-unlinked-references"
+                     (assoc m :resultCount @*n
+                            :contentDatoms (count (d/datoms (conn/get-db repo) :aevt :block/content))))))
 
     (when file-path
       (add-metric! "model/get-file-page-id"
@@ -619,6 +641,165 @@
   (run-react-custom-refresh! opts target)
   (run-react-custom-navigation! opts target))
 
+;; -----------------------------------------------------------------------------
+;; properties: property-key / property-value / template autocomplete lookups
+;; -----------------------------------------------------------------------------
+
+(defn- add-bench-templates!
+  "Fixtures contain no `template::` blocks, so add a few (one per page) to give
+  the template lookups something to return. Mutates the db: this suite runs last."
+  [current-db]
+  (let [pages (->> (d/datoms current-db :aevt :block/file)
+                   (map :e)
+                   (take property-template-count))]
+    (d/transact! (conn/get-db repo false)
+                 (map-indexed
+                  (fn [i page]
+                    (let [t (str "bench-template-" i)]
+                      {:block/uuid (random-uuid)
+                       :block/page page
+                       :block/parent page
+                       :block/left page
+                       :block/format :markdown
+                       :block/content (str "template:: " t "\nstatus:: active")
+                       :block/properties {:template t :status "active"}
+                       :block/properties-text-values {:template t :status "active"}}))
+                  pages)
+                 {:bench? true})
+    (str "bench-template-" (quot (count pages) 2))))
+
+(defn- run-properties!
+  "Times the lookups behind property/template autocomplete and the Query
+  Builder (model/get-all-properties, get-property-values, get-all-templates,
+  get-template-by-name). Implementation-agnostic: valid for the full-scan
+  Datalog versions and for cached/indexed ones (T2-03)."
+  [opts _target]
+  (let [template-name (add-bench-templates! (conn/get-db repo))
+        c (conn/get-db repo false)
+        lookups [["properties/get-all-properties" #(model/get-all-properties)]
+                 ["properties/get-property-values" #(model/get-property-values :status)]
+                 ["properties/get-all-templates" #(model/get-all-templates)]
+                 ["properties/get-template-by-name"
+                  #(some-> (model/get-template-by-name template-name) vector)]]]
+    ;; Cold: first call after the conn's db is swapped without a tx (as on
+    ;; graph restore), so any lazily-built cache is rebuilt inside the timing.
+    (let [*n (atom nil)
+          m (measure (heavy opts) (fn []
+                                    (conn/reset-conn! c @c)
+                                    (reset! *n (count (model/get-all-properties)))))]
+      (add-metric! "properties/get-all-properties-cold" (assoc m :resultCount @*n)))
+    ;; Warm: repeated keystrokes with no edits in between
+    (doseq [[metric-name f] lookups]
+      (let [*n (atom nil)
+            m (measure opts #(reset! *n (count (f))))]
+        (add-metric! metric-name (assoc m :resultCount @*n))))
+    ;; Edit then lookup: one property edit (as when typing a value) followed by
+    ;; value autocomplete, i.e. tx cost + any cache maintenance + lookup
+    (let [blocks (->> (d/datoms (conn/get-db repo) :aevt :block/properties)
+                      (filter #(contains? (:v %) :rating))
+                      (map :e)
+                      (take 50)
+                      vec)
+          *i (atom 0)
+          *n (atom nil)]
+      (when (seq blocks)
+        (let [m (measure opts
+                         (fn []
+                           (let [i (swap! *i inc)
+                                 eid (nth blocks (mod i (count blocks)))
+                                 props (:block/properties (d/entity @c eid))
+                                 text (:block/properties-text-values (d/entity @c eid))
+                                 v (str (inc (mod i 5)))]
+                             (d/transact! c [{:db/id eid
+                                              :block/properties (assoc props :rating v)
+                                              :block/properties-text-values (assoc text :rating v)}]
+                                          {:bench? true})
+                             (reset! *n (count (model/get-property-values :rating))))))]
+          (add-metric! "properties/edit-then-get-property-values"
+                       (assoc m :resultCount @*n)))))))
+
+;; -----------------------------------------------------------------------------
+;; namespaces: namespace hierarchy routes & rename partition lookups
+;; -----------------------------------------------------------------------------
+
+(defn- namespace-route-queries
+  "Nonexistent page names a user could navigate to under the fixture's
+  `ns-NN/sub-NN/leaf-NNNNN` pages: single-segment tails (\"leaf-00001\"),
+  multi-segment tails (\"sub-01/leaf-00001\") and misses, all sanitized."
+  [current-db]
+  (let [ns-names (->> (d/datoms current-db :aevt :block/name)
+                      (map :v)
+                      (filter #(>= (count (string/split % #"/")) 3))
+                      (take (quot namespace-route-lookups 3))
+                      vec)
+        tails (mapcat (fn [n]
+                        (let [segs (string/split n #"/")]
+                          [(last segs) (string/join "/" (take-last 2 segs))]))
+                      ns-names)
+        misses (map #(str "bench-missing-leaf-" %) (range))]
+    (->> (concat tails misses)
+         (remove #(d/entity current-db [:block/name %]))
+         (take namespace-route-lookups)
+         vec)))
+
+(defn- run-namespaces!
+  "Times model/get-page-namespace-routes (hierarchy on a nonexistent page) and
+  model/get-pages-by-name-partition (page rename). Implementation-agnostic:
+  valid for the full :block/name scan and for indexed versions (T2-04)."
+  [opts _target]
+  (let [c (conn/get-db repo false)
+        queries (namespace-route-queries @c)
+        q (first queries)
+        routes-count (fn [] (->> queries
+                                 (map #(count (model/get-page-namespace-routes repo %)))
+                                 (apply +)))]
+    (when (seq queries)
+      ;; Cold: first lookup after the conn's db is swapped without a tx (as on
+      ;; graph restore), so any lazily-built index is rebuilt inside the timing.
+      (let [*n (atom nil)
+            m (measure (heavy opts) (fn []
+                                      (conn/reset-conn! c @c)
+                                      (reset! *n (count (model/get-page-namespace-routes repo q)))))]
+        (add-metric! "namespaces/get-page-namespace-routes-cold" (assoc m :resultCount @*n)))
+      ;; Warm: a batch of hierarchy lookups with no edits in between
+      (let [*n (atom nil)
+            m (measure opts #(reset! *n (routes-count)))]
+        (add-metric! "namespaces/get-page-namespace-routes"
+                     (assoc m :resultCount @*n :lookups (count queries))))
+      ;; Edit then lookup: rename one namespaced page, then a hierarchy lookup,
+      ;; i.e. tx cost + any index maintenance + lookup
+      (let [eid (->> (d/datoms @c :aevt :block/name)
+                     (filter #(string/includes? (:v %) "/"))
+                     first
+                     :e)
+            *i (atom 0)
+            *n (atom nil)
+            m (measure opts
+                       (fn []
+                         (let [i (swap! *i inc)
+                               new-name (str "bench-ns-" i "/" q)]
+                           (d/transact! c [{:db/id eid
+                                            :block/name new-name
+                                            :block/original-name new-name}]
+                                        {:bench? true})
+                           (reset! *n (count (model/get-page-namespace-routes repo q))))))]
+        (add-metric! "namespaces/rename-then-get-page-namespace-routes"
+                     (assoc m :resultCount @*n))))
+    ;; Page rename: the two partition lookups handler/page.cljs makes for
+    ;; renaming a namespace root (\"[[old]]\" and \"[[old/\" substrings)
+    (when-let [root (->> (d/datoms @c :aevt :block/name)
+                         (map :v)
+                         (filter #(string/includes? % "/"))
+                         first)]
+      (let [old (first (string/split root #"/"))
+            *n (atom nil)
+            m (measure opts
+                       (fn []
+                         (reset! *n (+ (count (model/get-pages-by-name-partition repo (str "[[" old "]]")))
+                                       (count (model/get-pages-by-name-partition repo (str "[[" old "/")))))))]
+        (add-metric! "namespaces/get-pages-by-name-partition"
+                     (assoc m :resultCount @*n))))))
+
 ;; =============================================================================
 ;; Output
 ;; =============================================================================
@@ -714,7 +895,9 @@
         "graph" (run-graph! opts target)
         "diffs" (run-diffs! opts files)
         "react" (run-react! opts target)
-        "react-custom" (run-react-custom! opts target)))
+        "react-custom" (run-react-custom! opts target)
+        "properties" (run-properties! opts target)
+        "namespaces" (run-namespaces! opts target)))
     (let [metrics @*metrics
           report (build-report {:profile profile :suite suite} metrics)]
       (print-summary! metrics)
