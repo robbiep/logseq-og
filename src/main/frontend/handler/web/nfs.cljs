@@ -184,27 +184,30 @@
       (:ok-handler opts)
       (merge {:dir-result-fn dir-result-fn} opts)))))
 
+(defn- index-files-by-path
+  "Index `files` by `:file/path` (last one wins), keeping only `ks`."
+  ([files] (index-files-by-path files nil))
+  ([files ks]
+   (into {}
+         (map (fn [file] [(:file/path file) (if ks (select-keys file ks) file)]))
+         files)))
+
 (defn- compute-diffs
+  "Return `{:added :modified :deleted}` (sets of file paths) between `old-files`
+  and `new-files`. O(N): files are indexed once by `:file/path`."
   [old-files new-files]
   (let [ks [:file/path :file/last-modified-at :file/content]
-        ->set (fn [files ks]
-                (when (seq files)
-                  (->> files
-                       (map #(select-keys % ks))
-                       set)))
-        old-files (->set old-files ks)
-        new-files (->set new-files ks)
-        file-path-set-f (fn [col] (set (map :file/path col)))
-        get-file-f (fn [files path] (some #(when (= (:file/path %) path) %) files))
-        old-file-paths (file-path-set-f old-files)
-        new-file-paths (file-path-set-f new-files)
+        old-by-path (index-files-by-path old-files ks)
+        new-by-path (index-files-by-path new-files ks)
+        old-file-paths (set (keys old-by-path))
+        new-file-paths (set (keys new-by-path))
         added (set/difference new-file-paths old-file-paths)
         deleted (set/difference old-file-paths new-file-paths)
-        modified (->> (set/intersection new-file-paths old-file-paths)
-                      (filter (fn [path]
-                                (not= (:file/content (get-file-f old-files path))
-                                      (:file/content (get-file-f new-files path)))))
-                      (set))]
+        modified (into #{}
+                       (filter (fn [path]
+                                 (not= (:file/content (get old-by-path path))
+                                       (:file/content (get new-by-path path)))))
+                       (set/intersection new-file-paths old-file-paths))]
     (prn ::compute-diffs :added (count added) :modified (count modified) :deleted (count deleted))
     {:added    added
      :modified modified
@@ -213,17 +216,14 @@
 (defn- handle-diffs!
   "Compute directory diffs and (re)load repo"
   [repo nfs? old-files new-files re-index? ok-handler]
-  (let [get-last-modified-at (fn [path] (some (fn [file]
-                                                (when (= path (:file/path file))
-                                                  (:file/last-modified-at file)))
-                                              new-files))
-        get-file-f (fn [path files] (some #(when (= (:file/path %) path) %) files))
+  (let [new-by-path (index-files-by-path new-files)
+        get-last-modified-at (fn [path] (:file/last-modified-at (get new-by-path path)))
         {:keys [added modified deleted]} (compute-diffs old-files new-files)
         ;; Use the same labels as isomorphic-git
         rename-f (fn [typ col] (mapv (fn [file] {:type typ :path file :last-modified-at (get-last-modified-at file)}) col))
         added-or-modified (set (concat added modified))]
     (-> (p/all (map (fn [path]
-                      (when-let [file (get-file-f path new-files)]
+                      (when-let [file (get new-by-path path)]
                         (p/let [content (if nfs?
                                           (.text (:file/file file))
                                           (:file/content file))]
