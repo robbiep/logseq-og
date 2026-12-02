@@ -340,6 +340,23 @@
             m (measure opts #(reset! *n (count (model/get-pages-that-mentioned-page repo hub false))))]
         (add-metric! "model/get-pages-that-mentioned-page" (assoc m :resultCount @*n))))
 
+    ;; T2-07 impact metric. Expanding "Unlinked References" on the hub page: the
+    ;; baseline scans every :block/content datom with regex + remove-logbook.
+    ;; The headless runner has no Electron search index, so this always measures
+    ;; the full-scan path (what web/mobile and the FTS5 fallback run); the
+    ;; Electron FTS5 path is measured by electron/expand-unlinked-references.
+    (when hub
+      (let [*n (atom nil)
+            m (measure (heavy opts)
+                       (fn []
+                         (react/clear-query-state!)
+                         (reset! *n (->> (model/get-page-unlinked-references hub)
+                                         (map (comp count second))
+                                         (apply +)))))]
+        (add-metric! "model/get-page-unlinked-references"
+                     (assoc m :resultCount @*n
+                            :contentDatoms (count (d/datoms (conn/get-db repo) :aevt :block/content))))))
+
     (when file-path
       (add-metric! "model/get-file-page-id"
                    (measure opts #(model/get-file-page-id file-path))))
