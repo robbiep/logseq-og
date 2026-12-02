@@ -64,3 +64,12 @@
       (is (= [(parse-uuid test-uuid)] (model/get-all-referenced-blocks-uuid)))
       (is (= 0 (get-page-block-count "referrer")))
       (is (= 2 (get-page-block-count "updatedPage"))))))
+
+(deftest import-batch-tx-meta-test
+  (testing "batched import transactions propagate :new-graph? so tx listeners skip initial import"
+    (is (= {:from-disk? true :new-graph? true}
+           (#'repo-handler/import-batch-tx-meta {:new-graph? true :re-render? false})))
+    (is (= {:from-disk? true}
+           (#'repo-handler/import-batch-tx-meta {:new-graph? false})))
+    (is (= {:from-disk? true}
+           (#'repo-handler/import-batch-tx-meta {:refresh? true})))))

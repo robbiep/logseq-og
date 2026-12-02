@@ -161,7 +161,7 @@
                (when (and (:block/uuid block) (not (:db/id block)))
                  (state/set-state! :editor/block (db/pull [:block/uuid (:block/uuid block)]))))
 
-             (when true                 ; TODO: add debug flag
+             (when (or config/dev? config/test?) ; invariant check only in dev/tests, not every prod edit
                (let [eids (distinct (mapv first (:tx-data rs)))
                      left&parent-list (->>
                                        (d/q '[:find ?e ?l ?p
