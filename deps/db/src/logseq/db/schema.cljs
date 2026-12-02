@@ -1,7 +1,7 @@
 (ns logseq.db.schema
   "Main db schema for the Logseq app")
 
-(defonce version 2)
+(defonce version 3)
 (defonce ast-version 1)
 ;; A page is a special block, a page can corresponds to multiple files with the same ":block/name".
 (def ^:large-vars/data-var schema
@@ -21,7 +21,7 @@
                   :db/index true}
    :block/left   {:db/valueType :db.type/ref
                   :db/index true}
-   :block/collapsed? {:db/index true}
+   :block/collapsed? {}
 
    ;; :markdown, :org
    :block/format {}
@@ -48,10 +48,12 @@
    :block/content {}
 
    ;; todo keywords, e.g. "TODO", "DOING", "DONE"
-   :block/marker {}
+   ;; Sparse (only task blocks) -> indexed in :avet for task queries
+   :block/marker {:db/index true}
 
    ;; "A", "B", "C"
-   :block/priority {}
+   ;; Sparse -> indexed in :avet
+   :block/priority {:db/index true}
 
    ;; map, key -> set of refs in property value or full text if none are found
    :block/properties {}
@@ -63,11 +65,11 @@
    ;; first block that's not a heading or unordered list
    :block/pre-block? {}
 
-   ;; scheduled day
-   :block/scheduled {}
+   ;; scheduled day, integer YYYYMMDD. Sparse -> indexed for range lookups
+   :block/scheduled {:db/index true}
 
-   ;; deadline day
-   :block/deadline {}
+   ;; deadline day, integer YYYYMMDD. Sparse -> indexed for range lookups
+   :block/deadline {:db/index true}
 
    ;; whether blocks is a repeated block (usually a task)
    :block/repeated? {}
@@ -82,7 +84,8 @@
    :block/original-name {:db/unique :db.unique/identity}
    ;; whether page's is a journal
    :block/journal? {}
-   :block/journal-day {}
+   ;; journal page's day, integer YYYYMMDD. Sparse -> indexed for range lookups
+   :block/journal-day {:db/index true}
    ;; page's namespace
    :block/namespace {:db/valueType :db.type/ref}
    ;; macros in block

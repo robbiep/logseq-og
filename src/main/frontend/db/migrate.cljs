@@ -64,22 +64,52 @@
         db))))
 
 
+(defn migrate-schema-indexes
+  "Rebuilds `db` under the current `db-schema/schema` so that `:avet` matches
+   the current `:db/index` attributes (schema v3 indexes `:block/marker`,
+   `:block/priority`, `:block/scheduled`, `:block/deadline` and
+   `:block/journal-day`, and drops `:block/collapsed?`).
+
+   A `.transit` cache is deserialized with the schema it was written with, so
+   an old cache lacks the new `:avet` entries. `d/with-schema` is not enough:
+   in DataScript 1.5.3 it only swaps the schema and leaves `:avet` as-is, which
+   would make `(d/datoms db :avet attr)` silently miss pre-existing datoms.
+   `d/init-db` rebuilds every index from the `:eavt` datoms (the same work
+   `datascript.transit` does when reading a cache). Entity ids, tx ids and the
+   `:eavt` datom set are unchanged. No-op when the schema is already current."
+  [db]
+  (when db
+    (if (= (:schema db) db-schema/schema)
+      db
+      (do
+        (prn :migrate-schema-indexes {:from-version (get-schema-version db)
+                                      :to-version db-schema/version})
+        (d/init-db (d/datoms db :eavt) db-schema/schema)))))
+
 (defmulti do-migration get-schema-version)
 
 (defmethod do-migration 0
   [db]
   (-> db
       migrate-collapsed-blocks
-      migrate-absolute-file-path-to-relative))
+      migrate-absolute-file-path-to-relative
+      migrate-schema-indexes))
 
 (defmethod do-migration 1
   [db]
   (-> db
-      migrate-absolute-file-path-to-relative))
+      migrate-absolute-file-path-to-relative
+      migrate-schema-indexes))
 
+(defmethod do-migration 2
+  [db]
+  (migrate-schema-indexes db))
+
+;; Also covers caches with no `:schema/version` datom (dispatch value nil),
+;; which `frontend.db/old-schema?` treats as version 0.
 (defmethod do-migration :default
   [db]
-  db)
+  (migrate-schema-indexes db))
 
 (defn migrate
   [db]
