@@ -180,14 +180,20 @@ async function closeApp () {
 
 /** Wait until the graph is current, parsing is done and a journal block is painted. */
 async function waitInteractive (timeout: number) {
-  const minBlocks = manifest.journals > 0 ? 2 : 1
-  await guard(page.waitForFunction(([dir, min]) => {
+  await guard(page.waitForFunction(([dir, pageName]) => {
     const blocks = document.querySelectorAll('#journals .ls-block')
-    if (blocks.length < (min as number)) return false
+    if (blocks.length < 1) return false
     // @ts-ignore
-    const repo: string = window.logseq?.api?.get_state_from_store('git/current-repo') || ''
-    return repo.endsWith(dir as string) && blocks[0].getBoundingClientRect().height > 0
-  }, [graphDir, minBlocks], { polling: 'raf', timeout }))
+    const api = window.logseq?.api
+    if (!api) return false
+    const repo: string = api.get_state_from_store('git/current-repo') || ''
+    if (!repo.endsWith(dir as string)) return false
+    if (api.get_state_from_store('db/restoring?')) return false
+    const loadingMap = api.get_state_from_store('repo/loading-files?')
+    if (loadingMap && loadingMap[repo]) return false
+    if (pageName && typeof api.get_page === 'function' && !api.get_page(pageName)) return false
+    return blocks[0].getBoundingClientRect().height > 0
+  }, [graphDir, targetPage], { polling: 'raf', timeout }))
 }
 
 async function memorySnapshot () {
