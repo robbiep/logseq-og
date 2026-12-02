@@ -1403,6 +1403,30 @@ independent of format as format specific heading characters are stripped"
           :entities
           (remove (fn [block] (= page-id (:db/id (:block/page block)))))))))))
 
+(defn- scheduled-or-deadline-block-ids
+  "Ids of open (not DONE/CANCELED) blocks scheduled or due in [day, future-day],
+  plus repeated ones scheduled or due any time up to future-day. Slices the
+  `:avet` indexes on `:block/scheduled`/`:block/deadline` instead of scanning
+  every historical task; repeated blocks are sparse (`:block/repeated?` is only
+  set when true)."
+  [db day future-day]
+  (let [date-attrs [:block/scheduled :block/deadline]
+        in-range (mapcat #(d/index-range db % day future-day) date-attrs)
+        repeated (->> (d/datoms db :aevt :block/repeated?)
+                      (filter (fn [datom]
+                                (and (true? (:v datom))
+                                     (some (fn [attr]
+                                             (when-let [d' (:v (d/find-datom db :eavt (:e datom) attr))]
+                                               (and (number? d') (<= d' future-day))))
+                                           date-attrs)))))
+        closed-markers #{"DONE" "CANCELED" "CANCELLED"}]
+    (->> (concat in-range repeated)
+         (map :e)
+         (distinct)
+         (remove (fn [id]
+                   (contains? closed-markers
+                              (:v (d/find-datom db :eavt id :block/marker))))))))
+
 (defn get-date-scheduled-or-deadlines
   [journal-title]
   (when-let [date (date/journal-title->int journal-title)]
@@ -1415,25 +1439,16 @@ independent of format as format specific heading characters are stripped"
       (when future-day
         (when-let [repo (state/get-current-repo)]
           (->> (react/q repo [:custom :scheduled-deadline journal-title]
-                 {:use-cache? false}
-                 '[:find [(pull ?block ?block-attrs) ...]
-                   :in $ ?day ?future ?block-attrs
-                   :where
-                   (or
-                    [?block :block/scheduled ?d]
-                    [?block :block/deadline ?d])
-                   [(get-else $ ?block :block/repeated? false) ?repeated]
-                   [(get-else $ ?block :block/marker "NIL") ?marker]
-                   [(not= ?marker "DONE")]
-                   [(not= ?marker "CANCELED")]
-                   [(not= ?marker "CANCELLED")]
-                   [(<= ?d ?future)]
-                   (or-join [?repeated ?d ?day]
-                            [(true? ?repeated)]
-                            [(>= ?d ?day)])]
-                 date
-                 future-day
-                 block-attrs)
+                 {:use-cache? false
+                  ;; Membership only depends on these; edits to displayed
+                  ;; blocks (e.g. :block/content) are caught by react's
+                  ;; result entity-id check.
+                  :watch-attrs #{:block/scheduled :block/deadline :block/marker
+                                 :block/repeated?}
+                  :query-fn (fn [db _tx _result]
+                              (d/pull-many db block-attrs
+                                           (scheduled-or-deadline-block-ids db date future-day)))}
+                 nil)
                react
                (sort-by-left-recursive)
                db-utils/group-by-page))))))
