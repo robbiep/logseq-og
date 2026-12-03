@@ -18,7 +18,7 @@ Every change MUST preserve these invariants:
 3. **Zero theme / DOM selector regressions.** Preserve core outliner DOM structure, classes, attributes, and CSS variables on mounted blocks (`.ls-block`, `.block-content`, `[blockid]`, `[data-refs-self]`, `#main-content-container`, `#left-sidebar`, `#right-sidebar`, `--ls-*`). Any block virtualization must keep mounted block markup identical.
 4. **Schema changes require a cache migration.** When modifying `deps/db/src/logseq/db/schema.cljs` (including adding/removing `:db/index true`), bump `db-schema/version` and add a `do-migration` method in `src/main/frontend/db/migrate.cljs` (e.g., via `d/with-schema`) so existing `.transit` caches upgrade automatically on startup.
 5. **Respect Electron 43 / V8 hard limits:**
-   - Stock Electron 43.4.1 hard-clamps V8 JS heap to **4 GiB shared per OS process** (~3.5–3.9 GiB usable). Raising `--max-old-space-size` past 4 GiB is silently clamped; Web Workers and Node `worker_threads` share their parent process's 4 GiB cage. Only a separate OS process (`utilityProcess` / child process) or off-heap native memory (`better-sqlite3` / `node:sqlite` / `ArrayBuffer` / WASM) escapes it.
+   - Stock Electron 43.8.13 hard-clamps V8 JS heap to **4 GiB shared per OS process** (~3.5–3.9 GiB usable). Raising `--max-old-space-size` past 4 GiB is silently clamped; Web Workers and Node `worker_threads` share their parent process's 4 GiB cage. Only a separate OS process (`utilityProcess` / child process) or off-heap native memory (`better-sqlite3` / `node:sqlite` / `ArrayBuffer` / WASM) escapes it.
    - Never use `ipcRenderer.sendSync` for high-frequency DB/storage reads or `Atomics.wait` on the renderer main thread (`TypeError` by spec).
 
 ---
